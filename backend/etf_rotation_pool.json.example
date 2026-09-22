@@ -1,0 +1,94 @@
+{
+  "pool": [
+    {
+      "code": "510300",
+      "name": "沪深300ETF",
+      "group": "宽基"
+    },
+    {
+      "code": "510500",
+      "name": "中证500ETF",
+      "group": "宽基"
+    },
+    {
+      "code": "159915",
+      "name": "创业板ETF",
+      "group": "宽基"
+    },
+    {
+      "code": "588000",
+      "name": "科创50ETF",
+      "group": "宽基"
+    },
+    {
+      "code": "512480",
+      "name": "半导体ETF",
+      "group": "科技"
+    },
+    {
+      "code": "159995",
+      "name": "芯片ETF",
+      "group": "科技"
+    },
+    {
+      "code": "512760",
+      "name": "芯片50ETF",
+      "group": "科技"
+    },
+    {
+      "code": "159801",
+      "name": "芯片ETF(广发)",
+      "group": "科技"
+    },
+    {
+      "code": "515000",
+      "name": "科技龙头ETF",
+      "group": "科技"
+    },
+    {
+      "code": "512930",
+      "name": "AIETF",
+      "group": "科技"
+    },
+    {
+      "code": "159992",
+      "name": "创新药ETF",
+      "group": "医药"
+    },
+    {
+      "code": "513120",
+      "name": "港股创新药ETF",
+      "group": "医药"
+    },
+    {
+      "code": "512010",
+      "name": "医药ETF",
+      "group": "医药"
+    },
+    {
+      "code": "512690",
+      "name": "酒ETF",
+      "group": "消费"
+    },
+    {
+      "code": "518880",
+      "name": "黄金ETF",
+      "group": "商品"
+    },
+    {
+      "code": "512400",
+      "name": "有色ETF",
+      "group": "商品"
+    },
+    {
+      "code": "513100",
+      "name": "纳指100ETF",
+      "group": "海外"
+    }
+  ],
+  "benchmark": {
+    "code": "510300",
+    "name": "沪深300ETF"
+  },
+  "updated": "2026-09-14 14:40:25"
+}

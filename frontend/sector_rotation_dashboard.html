@@ -1,0 +1,429 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>A股行业轮动与资金流向监控 · 2026-09-04</title>
+<style>
+:root{
+  --bg:#070b12; --bg2:#0b111c; --panel:#0f1722; --panel2:#131d2b;
+  --line:#1d2937; --line2:#26344a;
+  --txt:#e6edf3; --sub:#8b98a9; --dim:#5f6f82;
+  --up:#f6465d;     /* A股 涨=红 */
+  --up-soft:rgba(246,70,93,.14);
+  --down:#13c08a;   /* A股 跌=绿 */
+  --down-soft:rgba(19,192,138,.14);
+  --gold:#f5b942; --blue:#3b82f6; --cyan:#22d3ee;
+  --shadow:0 6px 22px rgba(0,0,0,.45);
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0}
+body{
+  background:
+    radial-gradient(1200px 600px at 80% -10%, rgba(59,130,246,.10), transparent 60%),
+    radial-gradient(900px 500px at -10% 10%, rgba(246,70,93,.08), transparent 55%),
+    var(--bg);
+  color:var(--txt);
+  font:14px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",
+        "Segoe UI",Roboto,sans-serif;
+  -webkit-font-smoothing:antialiased;
+}
+.wrap{max-width:1180px;margin:0 auto;padding:20px 18px 56px}
+
+/* ───── Header ───── */
+header{
+  display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;
+  gap:12px;padding:16px 18px;border:1px solid var(--line);border-radius:14px;
+  background:linear-gradient(180deg,var(--panel2),var(--panel));box-shadow:var(--shadow);
+  position:relative;overflow:hidden;
+}
+header::before{content:"";position:absolute;left:0;top:0;bottom:0;width:4px;
+  background:linear-gradient(180deg,var(--up),var(--gold),var(--blue));}
+.brand h1{margin:0;font-size:19px;letter-spacing:.5px;font-weight:700}
+.brand .sub{color:var(--sub);font-size:12.5px;margin-top:3px}
+.badges{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.badge{font-size:12px;padding:5px 10px;border-radius:999px;border:1px solid var(--line2);
+  background:var(--bg2);color:var(--sub);white-space:nowrap}
+.badge b{color:var(--gold);font-weight:600}
+.badge.live{color:var(--cyan);border-color:rgba(34,211,238,.35)}
+
+/* ───── Section ───── */
+section{margin-top:18px;border:1px solid var(--line);border-radius:14px;
+  background:var(--panel);box-shadow:var(--shadow);overflow:hidden}
+.sec-h{display:flex;align-items:center;gap:10px;padding:13px 16px;
+  border-bottom:1px solid var(--line);background:linear-gradient(180deg,var(--panel2),transparent)}
+.sec-h .idx{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:13px;color:var(--gold);
+  border:1px solid var(--line2);border-radius:6px;padding:1px 7px}
+.sec-h h2{margin:0;font-size:15.5px;font-weight:700}
+.sec-h .note{margin-left:auto;color:var(--dim);font-size:11.5px}
+.sec-b{padding:16px}
+
+/* ───── 大盘概览 ───── */
+.idx-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px}
+.idx-card{border:1px solid var(--line);border-radius:11px;padding:13px 14px;
+  background:var(--bg2);position:relative}
+.idx-card .nm{color:var(--sub);font-size:12.5px}
+.idx-card .pv{font-size:23px;font-weight:700;margin-top:4px;font-family:ui-monospace,Menlo,Consolas,monospace}
+.idx-card .chg{font-size:13.5px;font-weight:600;margin-top:2px}
+.idx-card .tag{position:absolute;right:10px;top:10px;font-size:10.5px;color:var(--dim)}
+.up{color:var(--up)} .down{color:var(--down)}
+.mid-row{display:grid;grid-template-columns:1.4fr 1fr;gap:12px;margin-top:12px}
+.flow-main{border:1px solid var(--line);border-radius:11px;padding:13px 14px;background:var(--bg2)}
+.flow-main .t{font-size:12.5px;color:var(--sub);margin-bottom:6px}
+.flow-main .line{font-size:13px;line-height:1.85}
+.flow-main b{color:var(--txt)}
+.breadth{border:1px solid var(--line);border-radius:11px;padding:13px 14px;background:var(--bg2);
+  display:flex;flex-direction:column;justify-content:center;gap:8px}
+.breadth .brow{display:flex;justify-content:space-between;align-items:center;font-size:13px}
+.breadth .bar{height:7px;border-radius:4px;background:linear-gradient(90deg,var(--up),var(--down));
+  position:relative;margin-top:2px}
+.breadth .bar i{position:absolute;top:-3px;width:2px;height:13px;background:#fff;opacity:.7}
+
+/* ───── 热力网格 ───── */
+.heat{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.cell{border:1px solid var(--line);border-radius:10px;padding:11px 12px;position:relative;
+  overflow:hidden;min-height:84px;display:flex;flex-direction:column;justify-content:space-between}
+.cell .cn{font-size:14px;font-weight:600;position:relative;z-index:2}
+.cell .chg{font-size:18px;font-weight:700;font-family:ui-monospace,Menlo,Consolas,monospace;
+  position:relative;z-index:2}
+.cell .fl{font-size:11.5px;color:var(--sub);position:relative;z-index:2}
+.cell .est{font-size:9.5px;color:rgba(255,255,255,.55);position:absolute;right:8px;top:8px;z-index:2}
+.legend{display:flex;align-items:center;gap:10px;margin-top:12px;flex-wrap:wrap;font-size:11.5px;color:var(--sub)}
+.legend .scale{height:10px;width:160px;border-radius:5px;
+  background:linear-gradient(90deg,var(--down),#0d1b14 50%,#1a0d12,var(--up));border:1px solid var(--line)}
+
+/* ───── 双向条形 ───── */
+.bars{display:grid;grid-template-columns:1fr 1fr;gap:18px}
+.barcol h3{margin:0 0 8px;font-size:13px;font-weight:600}
+.barcol.left h3{color:var(--down);text-align:right}
+.barcol.right h3{color:var(--up)}
+.brow{display:flex;align-items:center;gap:8px;margin:5px 0;font-size:12.5px}
+.barcol.right .brow{flex-direction:row-reverse}
+.brow .nm{width:64px;flex:none;color:var(--sub)}
+.barcol.right .nm{text-align:right}
+.brow .track{flex:1;height:18px;background:var(--bg2);border-radius:5px;position:relative;overflow:hidden}
+.brow .fill{position:absolute;top:0;bottom:0;border-radius:5px}
+.barcol.left .fill{right:0;background:linear-gradient(90deg,transparent,var(--down))}
+.barcol.right .fill{left:0;background:linear-gradient(90deg,var(--up),transparent)}
+.brow .val{width:74px;flex:none;font-family:ui-monospace,Menlo,Consolas,monospace;font-weight:600}
+.barcol.left .val{text-align:right;color:var(--down)}
+.barcol.right .val{text-align:left;color:var(--up)}
+
+/* ───── 风格轮动 ───── */
+.style-wrap{display:grid;grid-template-columns:1fr 1fr;gap:16px;align-items:center}
+.quad{display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:10px}
+.qcell{border:1px solid var(--line);border-radius:11px;padding:12px;background:var(--bg2);position:relative}
+.qcell .qv{font-size:20px;font-weight:700;font-family:ui-monospace,Menlo,Consolas,monospace}
+.qcell .ql{font-size:12px;color:var(--sub);margin-top:2px}
+.qcell .qb{position:absolute;right:10px;bottom:8px;font-size:10px;color:var(--dim)}
+.style-bars{display:flex;flex-direction:column;gap:10px}
+.sb{font-size:12.5px}
+.sb .top{display:flex;justify-content:space-between;margin-bottom:3px}
+.sb .track{height:9px;background:var(--bg2);border-radius:5px;position:relative}
+.sb .track .mid{position:absolute;left:50%;top:-2px;width:1px;height:13px;background:var(--line2)}
+.sb .fill{position:absolute;top:0;bottom:0;border-radius:5px}
+.sb .fill.p{left:50%;background:linear-gradient(90deg,var(--gold),var(--up))}
+.sb .fill.n{right:50%;background:linear-gradient(270deg,var(--down),transparent)}
+
+/* ───── 北向 ───── */
+.north{display:grid;grid-template-columns:1fr 1.2fr;gap:16px}
+.north-kpi{border:1px solid var(--line);border-radius:11px;padding:14px;background:var(--bg2)}
+.north-kpi .big{font-size:30px;font-weight:700;font-family:ui-monospace,Menlo,Consolas,monospace;color:var(--gold)}
+.north-kpi .lbl{color:var(--sub);font-size:12.5px;margin-top:2px}
+.north-kpi .miss{display:inline-block;margin-top:8px;font-size:11px;color:var(--gold);
+  border:1px dashed rgba(245,185,66,.5);border-radius:6px;padding:3px 8px}
+.north-sub{display:flex;gap:10px;margin-top:12px}
+.ns{flex:1;border:1px solid var(--line);border-radius:9px;padding:9px 10px;background:var(--panel)}
+.ns .v{font-size:16px;font-weight:700;font-family:ui-monospace,Menlo,Consolas,monospace}
+.ns .l{font-size:11.5px;color:var(--sub)}
+.north-trend{border:1px solid var(--line);border-radius:11px;padding:14px;background:var(--bg2);font-size:13px;line-height:1.85}
+.north-trend b{color:var(--txt)}
+
+/* ───── 研判 ───── */
+.picks{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+.pick{border:1px solid var(--line);border-radius:11px;padding:14px;background:var(--bg2);position:relative}
+.pick .ph{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.pick .tag{font-size:11px;font-weight:700;padding:2px 9px;border-radius:6px}
+.tag.t1{color:#0a0e17;background:var(--up)}
+.tag.t2{color:#0a0e17;background:var(--down)}
+.tag.t3{color:#0a0e17;background:var(--gold)}
+.pick .pt{font-size:13.5px;font-weight:600}
+.pick .pb{font-size:12.5px;color:var(--sub);line-height:1.8}
+
+/* ───── Footer ───── */
+footer{margin-top:20px;border:1px solid var(--line);border-radius:12px;background:var(--panel);
+  padding:14px 16px;font-size:11.5px;color:var(--dim);line-height:1.8}
+footer b{color:var(--sub)}
+footer .src{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
+footer .src span{border:1px solid var(--line2);border-radius:6px;padding:2px 8px;color:var(--sub)}
+
+@media(max-width:880px){
+  .idx-grid{grid-template-columns:repeat(2,1fr)}
+  .heat{grid-template-columns:repeat(2,1fr)}
+  .mid-row,.north,.style-wrap{grid-template-columns:1fr}
+  .bars{grid-template-columns:1fr;gap:14px}
+  .picks{grid-template-columns:1fr}
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+  <header>
+    <div class="brand">
+      <h1>📡 A股行业轮动与资金流向监控</h1>
+      <div class="sub">研股股 · 大盘概览 · 16 行业热力 · 主力资金 · 风格轮动 · 北向动向</div>
+    </div>
+    <div class="badges">
+      <span class="badge live">数据日 <b>2026-09-04</b>（周五·收盘）</span>
+      <span class="badge">来源：收评/大波浪/乐咕乐股</span>
+      <span class="badge">涨<b>红</b> 跌<b>绿</b></span>
+    </div>
+  </header>
+
+  <!-- ① 大盘概览 + 今日资金主线 -->
+  <section>
+    <div class="sec-h"><span class="idx">01</span><h2>大盘概览与今日资金主线</h2>
+      <span class="note">指数/成交：中新经纬·央广网·澎湃 9/4 收评</span></div>
+    <div class="sec-b">
+      <div class="idx-grid" id="idxGrid"></div>
+      <div class="mid-row">
+        <div class="flow-main">
+          <div class="t">💡 今日资金主线（判断）</div>
+          <div class="line" id="mainLine"></div>
+        </div>
+        <div class="breadth">
+          <div class="brow"><span>上涨 <b class="up" id="bUp"></b></span><span>下跌 <b class="down" id="bDn"></b></span></div>
+          <div class="bar"><i id="bSplit"></i></div>
+          <div class="brow"><span>涨停 <b class="up" id="bLu"></b></span><span>跌停 <b class="down" id="bLd"></b></span></div>
+          <div class="brow"><span>两市成交</span><b id="bTurn"></b></div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ② 16 行业涨跌热力网格 -->
+  <section>
+    <div class="sec-h"><span class="idx">02</span><h2>16 个一级行业涨跌热力网格</h2>
+      <span class="note">热力=涨跌幅；括注为主力净流入(真实)</span></div>
+    <div class="sec-b">
+      <div class="heat" id="heat"></div>
+      <div class="legend">
+        <span>强度（深=幅度大）：</span>
+        <span class="down">跌</span>
+        <span class="scale"></span>
+        <span class="up">涨</span>
+        <span style="margin-left:8px">· 涨跌幅为</span><span style="color:var(--gold)">[估算]</span>
+        <span>基于当日盘面强弱与主力资金占成交%推算；资金净额来自大波浪真实数据</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ③ 主力资金行业净流入排行（双向条形） -->
+  <section>
+    <div class="sec-h"><span class="idx">03</span><h2>主力资金行业净流入排行（双向条形）</h2>
+      <span class="note">申万一级 · 大波浪 9/4 收盘 · 主力=大单+超大单</span></div>
+    <div class="sec-b">
+      <div class="bars">
+        <div class="barcol left"><h3>◀ 净流出（绿）</h3><div id="barOut"></div></div>
+        <div class="barcol right"><h3>净流入（红）▶</h3><div id="barIn"></div></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ④ 风格轮动强弱 -->
+  <section>
+    <div class="sec-h"><span class="idx">04</span><h2>风格轮动强弱（大盘↔小盘 · 价值↔成长）</h2>
+      <span class="note">相对强弱 · 基于盘面推断[判断]</span></div>
+    <div class="sec-b">
+      <div class="style-wrap">
+        <div class="quad" id="quad"></div>
+        <div class="style-bars" id="styleBars"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ⑤ 北向资金动向与趋势 -->
+  <section>
+    <div class="sec-h"><span class="idx">05</span><h2>北向资金动向与趋势</h2>
+      <span class="note">乐咕乐股 · 9/4 当日净买入 [MISSING]</span></div>
+    <div class="sec-b">
+      <div class="north">
+        <div class="north-kpi">
+          <div class="lbl">北向合计成交额（最近可得 9/3）</div>
+          <div class="big" id="northBig"></div>
+          <div class="lbl">占当日两市成交约 <b id="northRatio"></b></div>
+          <span class="miss">⚠ 9/4 当日净买入 [MISSING]：盘后数据源尚未更新</span>
+          <div class="north-sub">
+            <div class="ns"><div class="v" id="nsSH"></div><div class="l">沪股通成交(9/3)</div></div>
+            <div class="ns"><div class="v" id="nsSZ"></div><div class="l">深股通成交(9/3)</div></div>
+          </div>
+        </div>
+        <div class="north-trend" id="northTrend"></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ⑥ 3 条行业配置研判 -->
+  <section>
+    <div class="sec-h"><span class="idx">06</span><h2>3 条行业配置研判</h2>
+      <span class="note">研股股 · 基于当日真实资金结构与盘面</span></div>
+    <div class="sec-b"><div class="picks" id="picks"></div></div>
+  </section>
+
+  <footer>
+    <b>数据来源与口径：</b>
+    <div class="src">
+      <span>大盘/板块涨跌：中新经纬、央广网、澎湃新闻、证券时报 2026-09-04 收评</span>
+      <span>行业主力资金：大波浪数据（yyqyx.com）申万一级，数据日 2026-09-04 收盘后，主力=大单+超大单</span>
+      <span>北向：乐咕乐股（legulegu.com），最近可得 2026-09-03</span>
+    </div>
+    <b>标注说明：</b>涨跌幅为 <b>[估算]</b>（依据当日盘面强弱方向与主力资金占成交%推算，仅用于热力着色，非交易所指数涨跌幅）；9/4 北向当日净买入 <b>[MISSING]</b>（2024-08-19 起北向实时净买入不再披露，盘后披露，数据源 9/4 尚未更新，以最近可得成交额替代）。
+    本报告仅供研究参考，不构成个人投资建议。
+  </footer>
+
+</div>
+
+<script>
+/* ===== 数据（2026-09-04 真实快照，来源见页脚） ===== */
+const DATA = {
+  date: "2026-09-04",
+  indices: [
+    {nm:"上证指数", v:3930.12, chg:-0.30},
+    {nm:"深证成指", v:13516.97, chg:-0.79},
+    {nm:"创业板指", v:3286.55, chg:-0.78},
+    {nm:"科创50",   v:null,     chg:-2.10, tag:"点位[MISSING]"},
+  ],
+  turnover: "20306.68 亿",
+  turnoverDelta: "较前日放量 2717.52 亿（+15.4%）",
+  breadth: {up:2444, down:2914, limitUp:41, limitDown:9},
+  mainLine: "三大指数高开低走集体收跌，成交放量至 <b>2.03 万亿</b>。资金避险偏好上升：<b class='up'>农业(猪肉/鸡肉/种业)、AI应用(传媒)、白酒</b>逆势走强，银行/地产/军工活跃；<b class='down'>半导体产业链(CPO/存储/液冷)</b>高开低走大幅失血，电子单日主力净流出 <b>266 亿</b>居首。全市场主力合计净流出 <b>414 亿</b>。",
+  // 16 申万一级行业：chg=估算涨跌幅(用于热力着色)，flow=真实主力净流入(亿)，fp=真实占成交%
+  industries: [
+    {nm:"传媒",     chg: 2.6, flow: 64.18, fp: 7.42},
+    {nm:"农林牧渔", chg: 1.8, flow: 31.94, fp: 6.88},
+    {nm:"食品饮料", chg: 1.1, flow: 13.85, fp: 3.76},
+    {nm:"国防军工", chg: 0.9, flow: 13.51, fp: 2.06},
+    {nm:"商贸零售", chg: 1.0, flow:  9.08, fp: 3.57},
+    {nm:"房地产",   chg: 0.7, flow:  4.63, fp: 2.12},
+    {nm:"汽车",     chg: 0.3, flow:  3.45, fp: 0.49},
+    {nm:"非银金融", chg: 0.3, flow:  3.32, fp: 0.61},
+    {nm:"电子",     chg:-2.4, flow:-266.75, fp:-5.75},
+    {nm:"机械设备", chg:-0.8, flow:-69.63, fp:-4.15},
+    {nm:"有色金属", chg:-1.7, flow:-69.49, fp:-6.52},
+    {nm:"通信",     chg:-1.2, flow:-32.23, fp:-2.32},
+    {nm:"基础化工", chg:-0.9, flow:-28.38, fp:-2.54},
+    {nm:"建筑材料", chg:-2.0, flow:-27.59, fp:-10.05},
+    {nm:"电力设备", chg:-0.7, flow:-21.13, fp:-1.46},
+    {nm:"医药生物", chg:-0.6, flow:-17.40, fp:-1.75},
+  ],
+  styles: [
+    {nm:"大盘价值", score: 2.0},
+    {nm:"大盘成长", score: 0.5},
+    {nm:"小盘价值", score: 0.3},
+    {nm:"小盘成长", score:-1.8},
+  ],
+  north: {
+    availDate:"2026-09-03",
+    sh:1118.74, sz:1308.68,
+    trend:"北向成交额维持 <b>2400 亿+</b> 高位（9/3 沪股通 1118.74 亿 + 深股通 1308.68 亿 = 2427.42 亿）。结合内资主力当日净流出 <b>414 亿</b>，外资（北向）动向成为多空关键变量。9/4 当日净买入方向待交易所盘后披露，建议次日开盘前复核。"
+  },
+  picks: [
+    {tag:"t1", lbl:"顺势·题材", t:"传媒+农业+食饮 逆势主线",
+     b:"主力净流入居前且为当日少数逆势主线，资金共识明确。注意：主力资金是「上涨确认信号」而非预测信号（大波浪 5 年统计），宜结合次日承接判断持续性；短线聚焦 AI 应用 / 猪肉链。"},
+    {tag:"t2", lbl:"规避·失血", t:"电子-266亿 全场之最",
+     b:"半导体/CPO/液冷服务器高开低走，电子单日主力净流出 266 亿（占成交 -5.75%）居首；建筑材料占成交 -10.05% 最弱，地产链上游仍谨慎。规避高位科技硬件，等待止跌信号。"},
+    {tag:"t3", lbl:"风格·哑铃", t:"大盘价值占优 哑铃配置",
+     b:"银行/红利/地产链相对占优，险资等长线低风偏资金持续流入银行；若风险偏好未修复，维持「价值防御 + 景气题材」哑铃，小盘成长暂避。北向当日净买入 [MISSING]，其方向为后续关键变量。"},
+  ],
+};
+
+/* ===== 渲染 ===== */
+const fmtPct = v => (v>=0?"+":"") + v.toFixed(2) + "%";
+const fmtFlow = v => (v>=0?"+":"") + v.toFixed(2) + "亿";
+const cls = v => v>=0 ? "up" : "down";
+
+// ① 指数
+document.getElementById("idxGrid").innerHTML = DATA.indices.map(x=>`
+  <div class="idx-card">
+    <div class="nm">${x.nm}</div>
+    <div class="pv">${x.v==null?'<span style="font-size:13px;color:var(--gold)">'+ (x.tag||'—') +'</span>':x.v.toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2})}</div>
+    <div class="chg ${cls(x.chg)}">${fmtPct(x.chg)}</div>
+    ${x.tag?'<div class="tag">'+x.tag+'</div>':''}
+  </div>`).join("");
+document.getElementById("mainLine").innerHTML = DATA.mainLine;
+const B = DATA.breadth;
+document.getElementById("bUp").textContent = B.up;
+document.getElementById("bDn").textContent = B.down;
+document.getElementById("bLu").textContent = B.limitUp;
+document.getElementById("bLd").textContent = B.limitDown;
+document.getElementById("bTurn").textContent = DATA.turnover;
+const total = B.up + B.down;
+document.getElementById("bSplit").style.left = (B.up/total*100) + "%";
+
+// ② 热力网格
+const heatColor = chg => {
+  const a = Math.min(0.82, Math.abs(chg)/3*0.82 + 0.12);
+  return chg>=0 ? `rgba(246,70,93,${a})` : `rgba(19,192,138,${a})`;
+};
+document.getElementById("heat").innerHTML = DATA.industries.map(x=>`
+  <div class="cell" style="background:${heatColor(x.chg)}">
+    <span class="est">估算</span>
+    <div class="cn">${x.nm}</div>
+    <div class="chg ${cls(x.chg)}">${fmtPct(x.chg)}</div>
+    <div class="fl">主力 ${fmtFlow(x.flow)}</div>
+  </div>`).join("");
+
+// ③ 双向条形
+const maxAbs = Math.max(...DATA.industries.map(x=>Math.abs(x.flow)));
+const barRow = (x, side) => {
+  const w = Math.abs(x.flow)/maxAbs*100;
+  return `<div class="brow">
+    <span class="nm">${x.nm}</span>
+    <span class="track"><span class="fill" style="width:${w}%"></span></span>
+    <span class="val">${fmtFlow(x.flow)}</span>
+  </div>`;
+};
+const ins = DATA.industries.filter(x=>x.flow>0).sort((a,b)=>b.flow-a.flow);
+const outs = DATA.industries.filter(x=>x.flow<0).sort((a,b)=>a.flow-b.flow);
+document.getElementById("barIn").innerHTML = ins.map(x=>barRow(x,'in')).join("");
+document.getElementById("barOut").innerHTML = outs.map(x=>barRow(x,'out')).join("");
+
+// ④ 风格轮动
+const qOrder = ["大盘价值","大盘成长","小盘成长","小盘价值"]; // 视觉四象限
+const smap = Object.fromEntries(DATA.styles.map(s=>[s.nm,s.score]));
+document.getElementById("quad").innerHTML = qOrder.map(n=>{
+  const s = smap[n]; const c = cls(s);
+  return `<div class="qcell">
+    <div class="qv ${c}">${s>=0?'+':''}${s.toFixed(1)}</div>
+    <div class="ql">${n}</div>
+    <div class="qb">${s>=1?'强':(s>0?'偏强':(s===0?'中性':'弱'))}</div>
+  </div>`;
+}).join("");
+const sMax = 3;
+document.getElementById("styleBars").innerHTML = DATA.styles.map(s=>{
+  const w = Math.abs(s.score)/sMax*50;
+  const f = s.score>=0 ? `<span class="fill p" style="width:${w}%"></span>`
+                       : `<span class="fill n" style="width:${w}%"></span>`;
+  return `<div class="sb"><div class="top"><span>${s.nm}</span><span class="${cls(s.score)}">${(s.score>=0?'+':'')+s.score.toFixed(1)}</span></div>
+    <div class="track"><span class="mid"></span>${f}</div></div>`;
+}).join("");
+
+// ⑤ 北向
+const sh=DATA.north.sh, sz=DATA.north.sz, sum=sh+sz;
+document.getElementById("northBig").textContent = sum.toLocaleString('zh-CN',{minimumFractionDigits:2}) + " 亿";
+document.getElementById("nsSH").textContent = sh.toLocaleString('zh-CN',{minimumFractionDigits:2}) + " 亿";
+document.getElementById("nsSZ").textContent = sz.toLocaleString('zh-CN',{minimumFractionDigits:2}) + " 亿";
+// 9/3 两市成交约 1.76 万亿（据前日 17589 亿），占约 13.8%
+document.getElementById("northRatio").textContent = "≈13.8%（9/3 口径）";
+document.getElementById("northTrend").innerHTML = DATA.north.trend;
+
+// ⑥ 研判
+document.getElementById("picks").innerHTML = DATA.picks.map(p=>`
+  <div class="pick">
+    <div class="ph"><span class="tag ${p.tag}">${p.lbl}</span><span class="pt">${p.t}</span></div>
+    <div class="pb">${p.b}</div>
+  </div>`).join("");
+</script>
+</body>
+</html>

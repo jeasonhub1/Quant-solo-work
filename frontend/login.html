@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>登录 · 个人金融理财工作台</title>
+<style>
+  :root{
+    --bg:#f5f6f8; --panel:#ffffff; --panel2:#f0f2f5; --line:#e5e7eb;
+    --txt:#1f2937; --sub:#6b7280; --up:#d92d20; --down:#059669;
+    --accent:#2563eb; --warn:#b45309;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:var(--bg);color:var(--txt);font-family:-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;
+    min-height:100vh;display:flex;align-items:center;justify-content:center;padding:20px}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:34px 36px;width:400px;max-width:100%;box-shadow:0 4px 16px rgba(0,0,0,.06)}
+  .brand{text-align:center;margin-bottom:6px}
+  .brand h1{font-size:19px;font-weight:700}
+  .brand .sub{color:var(--sub);font-size:12px;margin-top:4px}
+  .tabs{display:flex;background:var(--panel2);border-radius:10px;padding:4px;margin:20px 0}
+  .tab-btn{flex:1;border:none;background:transparent;color:var(--sub);padding:9px 0;font-size:14px;cursor:pointer;border-radius:8px;font-weight:500}
+  .tab-btn.active{background:var(--panel);color:var(--accent);font-weight:600;box-shadow:0 1px 3px rgba(0,0,0,.08)}
+  .field{margin-bottom:14px}
+  .field label{display:block;font-size:13px;color:var(--sub);margin-bottom:6px}
+  .field input{width:100%;padding:10px 12px;border:1px solid var(--line);border-radius:8px;font-size:14px;outline:none;background:var(--panel);color:var(--txt)}
+  .field input:focus{border-color:var(--accent)}
+  .btn{width:100%;background:var(--accent);color:#fff;border:none;border-radius:8px;padding:11px;font-size:14px;cursor:pointer;font-weight:600}
+  .btn:hover{filter:brightness(1.08)}
+  .btn:disabled{opacity:.6;cursor:not-allowed}
+  .err{display:none;font-size:12.5px;color:var(--up);background:rgba(217,45,32,.08);border:1px solid rgba(217,45,32,.2);
+    border-radius:8px;padding:8px 10px;margin-bottom:12px;line-height:1.5}
+  .foot{margin-top:16px;font-size:11.5px;color:#9ca3af;line-height:1.6;text-align:center}
+  .hint{font-size:11.5px;color:var(--sub);margin-top:6px}
+</style>
+</head>
+<body>
+<div class="card">
+  <div class="brand">
+    <h1>个人金融理财工作台</h1>
+    <div class="sub">基金 · 股票 · 每日调仓建议</div>
+  </div>
+
+  <div class="tabs">
+    <button class="tab-btn active" data-mode="login">登录</button>
+    <button class="tab-btn" data-mode="register">注册</button>
+  </div>
+
+  <div class="err" id="err"></div>
+
+  <div class="field">
+    <label>用户名</label>
+    <input id="username" placeholder="3–20 位字母/数字/下划线" autocomplete="username">
+  </div>
+  <div class="field">
+    <label>密码</label>
+    <input id="password" type="password" placeholder="至少 6 位" autocomplete="current-password">
+  </div>
+
+  <button class="btn" id="submitBtn">登 录</button>
+  <div class="hint" id="hint"></div>
+
+  <div class="foot">⚠ 数据仅供参考，不构成投资建议。<br>各用户数据相互隔离，仅保存在服务端本地。</div>
+</div>
+
+<script>
+let mode = "login";
+const TOKEN_KEY = "finwb_token";
+
+document.querySelectorAll(".tab-btn").forEach(b=>{
+  b.onclick = ()=>{
+    document.querySelectorAll(".tab-btn").forEach(x=>x.classList.remove("active"));
+    b.classList.add("active");
+    mode = b.dataset.mode;
+    document.getElementById("submitBtn").textContent = mode === "login" ? "登 录" : "注 册";
+    document.getElementById("hint").textContent = mode === "login" ? "" : "注册即创建独立账户，自选与持仓互不干扰。";
+    hideErr();
+  };
+});
+
+function showErr(msg){
+  const e = document.getElementById("err");
+  e.textContent = msg;
+  e.style.display = "block";
+}
+function hideErr(){ document.getElementById("err").style.display = "none"; }
+
+document.getElementById("submitBtn").onclick = async ()=>{
+  hideErr();
+  const username = document.getElementById("username").value.trim();
+  const password = document.getElementById("password").value;
+  if(!username || !password){ showErr("请输入用户名和密码"); return; }
+  const btn = document.getElementById("submitBtn");
+  btn.disabled = true;
+  try {
+    const r = await fetch("/api/" + mode, {
+      method:"POST", headers:{"Content-Type":"application/json"},
+      body: JSON.stringify({username, password})
+    });
+    const d = await r.json();
+    if(!d.ok){ showErr(d.reason || "操作失败，请重试"); btn.disabled = false; return; }
+    localStorage.setItem(TOKEN_KEY, d.token);
+    location.href = "/";
+  } catch(e){
+    showErr("网络异常，请稍后重试");
+    btn.disabled = false;
+  }
+};
+document.getElementById("password").addEventListener("keydown", e=>{
+  if(e.key === "Enter") document.getElementById("submitBtn").click();
+});
+</script>
+</body>
+</html>

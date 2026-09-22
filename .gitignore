@@ -1,0 +1,49 @@
+# ===== 依赖与虚拟环境 =====
+venv/
+.venv/
+env/
+node_modules/
+
+# ===== Python =====
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# ===== 数据与隐私（重要！不推送到远程）=====
+backend/data/
+backend/.cache/
+backend/*.json
+!backend/etf_rotation_pool.json.example
+*.db
+*.sqlite
+*.sqlite3
+*.log
+
+# ===== 敏感凭证 =====
+*.key
+.env
+.env.*
+secrets/
+.mfm_token
+
+# ===== 量化实验库（体积大，与工作台无关，独立项目）=====
+harness_quant/
+
+# ===== 预览与临时产物 =====
+ui_preview/
+*.png
+*.jpg
+!docs/**/*.png
+_tmp/
+tmp/
+*.tar.gz
+*.zip
+
+# ===== 编辑器与系统 =====
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

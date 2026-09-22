@@ -51,12 +51,16 @@ crontab -l 2>/dev/null
 
 ### 前提：完成 GitHub 授权
 
-代码仓库已初始化（68 个代码文件 / 21,255 行），`backend/data/` 等隐私数据**已被 `.gitignore` 排除**。
+代码仓库已初始化（70 个代码文件 / 21,255+ 行，2 次提交），`backend/data/` 等隐私数据**已被 `.gitignore` 排除**（已用 `git check-ignore -v` 逐条验证）。
 
 授权方式（任选）：
 
-1. **CodeBuddy 授权（推荐）**：在 CodeBuddy 设置中完成 GitHub 授权，之后可直接推送
-2. **自备 Personal Access Token**：在 GitHub → Settings → Developer settings → Personal access tokens 生成（需 `repo` 权限）
+1. **CodeBuddy 授权（推荐）**：在 CodeBuddy 设置 → 连接器中完成 GitHub 授权。
+   授权成功后可自检：`curl -s http://github.agent-gateway.auth-proxy.local/_internal/accesstoken`
+   —— 返回 JSON 里带 token 即成功；若仍返回 `code:17009 "Connector github is not authorized"` 说明授权还没生效。
+2. **自备 Personal Access Token**：在 GitHub → Settings → Developer settings → Personal access tokens 生成（需 `repo` 权限）。
+
+> ⚠️ 沙箱环境**不能直连 GitHub**（`api.github.com` 连通性为 000），只能走 agent-gateway 代理，因此方式 1 是首选；方式 2 的 Token 是给 `push_github.sh` 用的，脚本仍走代理通道。
 
 ### 推送命令
 

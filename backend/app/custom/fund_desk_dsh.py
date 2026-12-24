@@ -39,6 +39,7 @@ _DSH_HOME: Path = _PROJECT_DIR / "dsh_home"
 
 EXPERTS = [
     {"id": "market", "name": "市场研判", "server": "expert_market", "tool": "mcp__expert_market__analyze", "desc": "A股8大指数、成交额、风格强弱"},
+    {"id": "technical", "name": "技术分析", "server": "expert_technical", "tool": "mcp__expert_technical__analyze", "desc": "场内参考ETF日K：均线/MACD/RSI/量能/支撑压力"},
     {"id": "diagnose", "name": "基金诊断", "server": "expert_diagnose", "tool": "mcp__expert_diagnose__analyze", "desc": "自选基金涨跌、盈亏、集中度、缺失"},
     {"id": "strategy", "name": "调仓策略", "server": "expert_strategy", "tool": "mcp__expert_strategy__analyze", "desc": "四选一方向与条件化动作"},
     {"id": "risk", "name": "风控复核", "server": "expert_risk", "tool": "mcp__expert_risk__analyze", "desc": "挑错：集中度、约束、绝对化表述"},
@@ -170,12 +171,14 @@ def _task_prompt(question: str, date: str, fact_json: str, picked: list[dict]) -
         "baskets 是各篮子当前占比 vs 目标占比（含现金总资产口径，±10 个百分点只是参考均衡带，不是必须交易的指令）；\n"
         "事实包 strategy 字段是用户亲手写的投资策略（目标、偏离处理、观察仓、风控红线、执行纪律），必须逐条遵守；专家草案与用户策略冲突时以用户策略为准，并在回答中指出；\n"
         "holdings 中 watch=true 的是「观察仓」，只跟踪/小仓试水，不参与六篮子目标偏离，不要把它当作低配/超配去补仓或清仓；baskets 里「观察仓」一行无目标占比；\n"
+        "etf_tech 是每只场外基金对应场内参考 ETF 的日K技术指标（前复权：ma5/10/20/60、ma_align、macd、rsi14、vol_ratio5、ret5/20/60、pos20_pct 20日区间位置、high20/low20 支撑压力）；"
+        "涉及「现在能不能加/该不该减、买点卖点、趋势走坏没有」等判断时，必须调用技术分析专家并引用其读数（注明是场内参考ETF、非场外净值）；债券等无场内映射的写「无场内技术面」；技术面只作辅助，不预测确定性涨跌；\n"
         "站在用户利益上判断「今天到底值不值得动」：若偏离在参考带内、现金充裕、数据不足，或交易成本/赎回费/持有期约束不划算，\n"
         "或没有明显优势，就明确选「持有观望（不调仓）」并说明复核条件；只有偏离或机会足够大时才给具体动作，不要为了给建议而硬凑调仓。\n"
         "只用事实包里的数字，缺失写「数据缺失」；结尾必须写「以上仅供参考，不构成投资建议。」\n"
         "最终回答用 Markdown，结构：\n"
         "## 今日结论\n（一句话：持有观望（不调仓） / 小幅加仓 / 小幅减仓 / 结构调整 四选一，并说明「今天动/不动的核心理由」）\n"
-        "## 市场环境\n## 持仓诊断\n## 操作建议\n（1-3 条或写「今天不调仓」；如给动作：写代码、名称、方向、幅度区间、依据、执行时点）\n"
+        "## 市场环境\n## 持仓诊断\n## 技术面（场内参考ETF的K线读数：趋势/动能/量能/关键支撑压力位，按基金分条；无场内映射的略过）\n## 操作建议\n（1-3 条或写「今天不调仓」；如给动作：写代码、名称、方向、幅度区间、依据、执行时点）\n"
         "## 触发复核条件\n"
         "（若与【用户策略】中的红线/预算/观察仓规则有关，请点名对应条款）\n"
         f"【事实包 JSON（与基金工作台 export/daily 同源，date={date}）】\n{fact_json}\n"
@@ -292,6 +295,7 @@ def _compact_facts(payload: dict) -> dict:
         "summary": payload.get("summary") or {},
         "profile": payload.get("profile") or {},
         "baskets": payload.get("baskets") or [],
+        "etf_tech": payload.get("etf_tech") or [],
         "strategy": strategy,
         "data_errors": payload.get("data_errors") or [],
         "recent_advices": payload.get("recent_advices") or [],

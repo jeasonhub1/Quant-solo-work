@@ -8,7 +8,7 @@
 - 「我的策略」：页面里编辑保存（`data/fund_desk/strategy.md`），自动注入 dsh 事实包 `strategy` 字段与专家分析
 - A 股 8 大指数实时行情（腾讯）与基金净值/估值（东方财富）
 - 六篮子配置 vs 目标方案（N1）的偏离对照，含现金口径
-- dsh（DeepSeek Harness）内核驱动的四位投研专家（市场研判 / 基金诊断 / 调仓策略 / 风控复核），给出当日调仓建议并写回「今日调仓建议」
+- 五位投研专家（市场研判 / 技术分析 / 基金诊断 / 调仓策略 / 风控复核）：技术分析专家基于每只场外基金对应的场内 ETF 日K计算均线/MACD/RSI14/量比/20日区间位置/支撑压力位并给出技术面解读，结果注入 dsh 事实包 `etf_tech` 并写回「今日调仓建议」
 - 真实账本导入脚本（来源于个人旧账本格式，字段见脚本说明）
 
 > 所有内容仅供研究与记录，不构成投资建议；系统只做分析研判，不下单、不执行资金操作。
@@ -19,7 +19,7 @@
 | --- | --- |
 | `backend/app/custom/fund_desk.py` | 后端扩展：`/api/custom/fund-desk/*`（自选基金、指数、快照、建议、数据导出、篮子对比） |
 | `backend/app/custom/fund_desk_dsh.py` | dsh 内核驱动：`/dsh/status`、`/dsh/run`，调用官方 `@deepseek-ai/dsh` headless + MCP 专家 |
-| `backend/dsh_bridge/fund_experts.py` | 4 位投研专家，各自作为 MCP stdio server 由 dsh 调度 |
+| `backend/dsh_bridge/fund_experts.py` | 5 位投研专家，各自作为 MCP stdio server 由 dsh 调度 |
 | `backend/scripts/import_market_app_ledger.py` | 把旧账本 JSON 导入基金工作台（生成 `funds.json` 与 `profile.json`） |
 | `frontend/src/custom/fund-desk/` | 前端扩展：导航「基金工作台」，路由 `/fund-desk` |
 | `dsh/`、`.dsh/skills/daily-rebalance/` | dsh 命令行助手、Agent 预设与「每日调仓」技能说明 |
@@ -66,6 +66,7 @@
 | GET | `/api/custom/fund-desk/etf-map?refresh=1` | 每只自选基金对应的场内参考 ETF（自动匹配：跟踪指数 INDEXCODE 一致 + 同公司优先） |
 | POST | `/api/custom/fund-desk/etf-map` | 手动指定 `{fund_code, etf_code}`；`etf_code` 传空字符串恢复自动匹配 |
 | GET | `/api/custom/fund-desk/kline?code=515180&days=365&fqt=1` | 场内 ETF/LOF 日 K 线（东财 push2his，前复权） |
+| GET | `/api/custom/fund-desk/etf-tech` | 每只自选基金对应场内 ETF 的技术指标（均线/MACD/RSI14/量比/20日区间/支撑压力，供技术分析专家与页面标签） |
 | GET/POST | `/api/custom/fund-desk/strategy` | 读取 / 保存「我的策略」Markdown |
 | GET | `/api/custom/fund-desk/dsh/status` | dsh 内核与专家就绪状态 |
 | POST | `/api/custom/fund-desk/dsh/run` | 启动一次研判，默认异步：立即返回 `job_id`（`{question, experts, save_advice}`；`{"sync":true}` 可同步等待完整结果） |

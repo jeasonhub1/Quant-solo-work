@@ -29,6 +29,11 @@ EXPERTS = {
         "role": "市场研判",
         "scope": "A 股 8 大指数涨跌、成交额、大小盘与成长/价值相对强弱；不看个股、不设计基金。",
     },
+    "technical": {
+        "name": "技术分析",
+        "role": "技术分析",
+        "scope": "场内参考 ETF 日K（前复权）的技术面：均线排列、MACD、RSI14、量能、20日区间位置与支撑压力位；只做技术解读与条件化点位，不预测确定性涨跌。",
+    },
     "diagnose": {
         "name": "基金诊断",
         "role": "基金诊断",
@@ -198,6 +203,81 @@ def _market_analysis(question: str, facts: dict) -> str:
     return "\n".join(lines)
 
 
+def _technical_analysis(question: str, facts: dict) -> str:
+    techs = facts.get("etf_tech") or []
+    lines = [f"【技术分析 · {facts.get('date') or date.today().isoformat()}】"]
+    if not techs:
+        lines.append("数据缺失：事实包里没有 etf_tech（场内参考 ETF 技术指标），无法做场内技术面分析。")
+        return "\n".join(lines)
+    lines.append("口径：以下技术读数取自各场外基金对应的场内参考 ETF 的日K（前复权，120 根）；场外基金按净值申购赎回，走势同源但净值略滞后。")
+    lines.append("- 技术面结论只给「趋势状态 / 动能 / 量能 / 关键位」，不预测确定性涨跌；不构成买卖指令。")
+
+    def _f(v, d=2):
+        return "数据缺失" if v is None else (f"{v:.{d}f}" if isinstance(v, (int, float)) else str(v))
+
+    for t in techs:
+        fname = t.get("fund_name") or t.get("fund_code")
+        if not t.get("etf_code") or t.get("last") is None:
+            lines.append(f"■ {fname}：{t.get('note') or '无对应场内ETF，不做场内技术分析'}")
+            continue
+        name = t.get("etf_name") or t["etf_code"]
+        close = t.get("last")
+        ma5, ma10, ma20, ma60 = t.get("ma5"), t.get("ma10"), t.get("ma20"), t.get("ma60")
+        align = t.get("ma_align") or "数据不足"
+        if align == "多头排列":
+            trend = "均线多头排列（短线强于中线）"
+        elif align == "空头排列":
+            trend = "均线空头排列（短线弱于中线）"
+        else:
+            trend = "均线纠缠（方向未明，震荡格局）"
+        if ma20 is not None and close is not None:
+            trend += f"，现价{'站上' if close >= ma20 else '跌破'} MA20（{t.get('vs_ma20_pct'):+.2f}%）"
+        if ma60 is not None and close is not None:
+            trend += f"、{'站上' if close >= ma60 else '跌破'} MA60（{t.get('vs_ma60_pct'):+.2f}%）"
+        macd = t.get("macd") or {}
+        dif, dea, hist, hprev = macd.get("dif"), macd.get("dea"), macd.get("hist"), macd.get("hist_prev")
+        mom = "MACD 数据缺失"
+        if dif is not None and dea is not None:
+            cross = ""
+            if hprev is not None and hist is not None:
+                if hprev < 0 <= hist:
+                    cross = "，刚形成金叉（绿转红）"
+                elif hprev > 0 >= hist:
+                    cross = "，刚形成死叉（红转绿）"
+                elif hist >= 0 and hist > hprev:
+                    cross = "，红柱放大"
+                elif hist >= 0:
+                    cross = "，红柱缩短"
+                elif hist < hprev:
+                    cross = "，绿柱缩短"
+                else:
+                    cross = "，绿柱放大"
+            mom = f"{'DIF 在 DEA 上方（多头）' if dif >= dea else 'DIF 在 DEA 下方（空头）'}{cross}，DIF {dif:.4f} / DEA {dea:.4f} / 柱 {hist:.4f}"
+        rsi = t.get("rsi14")
+        rsi_txt = "数据缺失" if rsi is None else (f"{rsi:.1f}（{'超买区，追高性价比低' if rsi >= 70 else '超卖区，或有技术性反抽' if rsi <= 30 else '偏强区' if rsi >= 55 else '偏弱区' if rsi <= 45 else '中性区'}）")
+        vr = t.get("vol_ratio5")
+        vr_txt = "数据缺失" if vr is None else (f"当日量 / 前5日均量 = {vr:.2f}（{'明显放量' if vr >= 1.5 else '温和放量' if vr >= 1.1 else '缩量' if vr <= 0.7 else '平量'}）")
+        pos = t.get("pos20_pct")
+        pos_txt = "数据缺失" if pos is None else f"处于近20日区间 {pos:.1f}% 位置（0%=区间最低，100%=最高）"
+        lines.append(
+            f"■ {fname} → 场内 {name}（{t['etf_code']}）｜{t.get('as_of')} 收 {_f(close, 3)}（{(t.get('pct') if t.get('pct') is not None else 0):+.2f}%）"
+        )
+        lines.append(
+            f"  - 趋势：{trend}；MA5 {_f(ma5, 3)} / MA10 {_f(ma10, 3)} / MA20 {_f(ma20, 3)} / MA60 {_f(ma60, 3)}"
+        )
+        lines.append(f"  - 动能：{mom}；RSI14 {rsi_txt}")
+        lines.append(
+            f"  - 量能与区间：{vr_txt}；{pos_txt}；近5/20/60日涨跌 {_f(t.get('ret5'))}% / {_f(t.get('ret20'))}% / {_f(t.get('ret60'))}%"
+        )
+        lines.append(
+            f"  - 关键位：近20日低点（支撑）{_f(t.get('low20'), 3)}、高点（压力）{_f(t.get('high20'), 3)}；近60日低点 {_f(t.get('low60'), 3)}、高点 {_f(t.get('high60'), 3)}"
+        )
+    lines.append("- 解读纪律：多头排列+站上MA20+MACD多头只说明趋势偏强，不等于可以追高；空头排列+跌破MA20 更适合等企稳信号；RSI≥70 不追涨、≤30 不恐慌割；放量破位（跌破20日低点且量比>1.5）需重点提示风险；所有点位为场内ETF价格，场外基金只能按净值折算。")
+    if question:
+        lines.append(f"- 用户问题（供侧重）：{question[:200]}")
+    return "\n".join(lines)
+
+
 def _diagnose_analysis(question: str, facts: dict) -> str:
     hs = _holdings(facts)
     if not hs:
@@ -273,6 +353,18 @@ def _strategy_analysis(question: str, facts: dict) -> str:
                 for b in baskets if b.get("actual_pct") is not None and b.get("diff_pt") is not None
             )
         )
+    # 场内参考 ETF 技术面速览（详细解读由技术分析专家给出）
+    techs = [t for t in (facts.get("etf_tech") or []) if t.get("etf_code") and t.get("last") is not None]
+    if techs:
+        lines.append("- 场内参考ETF技术面速览（详细见技术分析专家）：")
+        for t in techs:
+            lines.append(
+                f"  · {t.get('fund_name')}→{t.get('etf_name') or t['etf_code']}({t['etf_code']})：{t.get('ma_align') or '—'}，"
+                f"现价 {t.get('last')} vs MA20 {t.get('vs_ma20_pct')}%，RSI14 {t.get('rsi14')}，"
+                f"近20日 {t.get('ret20')}%，20日区间位置 {t.get('pos20_pct')}%"
+            )
+    else:
+        lines.append("- 场内参考ETF技术面：数据缺失（无 etf_tech）")
     weighted = sorted([h for h in hs if h["weight"] is not None], key=lambda x: -x["weight"])
     top3 = sum(x["weight"] for x in weighted[:3]) if weighted else None
     if top3 is not None:
@@ -341,6 +433,7 @@ def _risk_analysis(question: str, facts: dict) -> str:
 
 _ANALYZERS = {
     "market": _market_analysis,
+    "technical": _technical_analysis,
     "diagnose": _diagnose_analysis,
     "strategy": _strategy_analysis,
     "risk": _risk_analysis,

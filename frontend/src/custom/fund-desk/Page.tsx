@@ -280,6 +280,7 @@ export function FundDesk() {
   const [kline, setKline] = useState<{ code: string; name: string; klines: KlinePoint[] } | null>(null)
   const [klineLoading, setKlineLoading] = useState(false)
   const [klineErr, setKlineErr] = useState('')
+  const [techMap, setTechMap] = useState<Record<string, any>>({})
   const [mapInput, setMapInput] = useState('')
   const [strategyText, setStrategyText] = useState('')
   const [strategyMeta, setStrategyMeta] = useState<{ updated_at: string | null; is_default: boolean } | null>(null)
@@ -413,12 +414,25 @@ export function FundDesk() {
     } catch (e: any) { toast(`保存策略失败：${e.message}`) } finally { setStrategySaving(false) }
   }
 
+  const loadTech = useCallback(async () => {
+    try {
+      const j = await req<{ items: Record<string, any>[] }>('/etf-tech')
+      const m: Record<string, any> = {}
+      for (const it of j.items || []) m[it.fund_code] = it
+      setTechMap(m)
+    } catch { /* ignore */ }
+  }, [])
+
+  const loadCharts = useCallback(async () => {
+    await Promise.all([loadStrategy(), loadEtfMap(), loadTech()])
+  }, [loadStrategy, loadEtfMap, loadTech])
+
   const loadAll = useCallback(async (manual = false) => {
     setLoading(true)
-    await Promise.all([loadIndices(), loadFunds(), loadSnaps(), loadAdvices(), loadDshStatus(), loadStrategy(), loadEtfMap()])
+    await Promise.all([loadIndices(), loadFunds(), loadSnaps(), loadAdvices(), loadDshStatus(), loadCharts()])
     setLoading(false)
     if (manual) toast('已刷新')
-  }, [loadIndices, loadFunds, loadSnaps, loadAdvices, loadDshStatus, loadStrategy, loadEtfMap, toast])
+  }, [loadIndices, loadFunds, loadSnaps, loadAdvices, loadDshStatus, loadCharts, toast])
 
   useEffect(() => { void loadAll() }, [loadAll])
   useEffect(() => { void loadAdvices() }, [advDate, loadAdvices])
@@ -789,6 +803,25 @@ export function FundDesk() {
                           {mp?.source === 'manual' && <button onClick={() => void saveEtfMap('')} className="rounded-btn border border-border px-2 py-0.5 text-[11px] text-muted hover:text-accent">恢复自动</button>}
                         </span>
                       </div>
+                      {(() => {
+                        const tc = techMap[activeFund.code]
+                        if (!tc?.etf_code || tc.last == null) return null
+                        const mac = tc.macd || {}
+                        const chips: [string, string, string][] = [
+                          ['均线', tc.ma_align || '—', tc.ma_align === '多头排列' ? 'bg-rose-500/15 text-rose-400' : tc.ma_align === '空头排列' ? 'bg-emerald-500/15 text-emerald-500' : 'bg-elevated text-muted'],
+                          ['RSI14', tc.rsi14 == null ? '—' : `${fmt(tc.rsi14, 1)}`, (tc.rsi14 ?? 50) >= 70 ? 'bg-amber-500/15 text-amber-500' : (tc.rsi14 ?? 50) <= 30 ? 'bg-sky-500/15 text-sky-400' : 'bg-elevated text-secondary'],
+                          ['MACD', mac.dif != null ? `${mac.dif >= mac.dea ? '多头' : '空头'} 柱 ${sign(mac.hist, 3)}` : '—', (mac.dif ?? 0) >= (mac.dea ?? 0) ? 'bg-rose-500/15 text-rose-400' : 'bg-emerald-500/15 text-emerald-500'],
+                          ['量比/5日', tc.vol_ratio5 == null ? '—' : fmt(tc.vol_ratio5, 2), 'bg-elevated text-secondary'],
+                          ['近20日', tc.ret20 == null ? '—' : `${sign(tc.ret20)}%`, tc.ret20 == null ? 'bg-elevated text-muted' : tc.ret20 > 0 ? 'bg-rose-500/15 text-rose-400' : 'bg-emerald-500/15 text-emerald-500'],
+                          ['20日区间', tc.pos20_pct == null ? '—' : `${fmt(tc.pos20_pct, 0)}%`, 'bg-elevated text-secondary'],
+                          ['支撑/压力', `${tc.low20 ?? '—'} / ${tc.high20 ?? '—'}`, 'bg-elevated text-secondary'],
+                        ]
+                        return (
+                          <div className="mb-2 flex flex-wrap gap-1" title="由「技术分析」专家用于 dsh 研判（东财日K前复权计算）">
+                            {chips.map(c => <span key={c[0]} className={cn('rounded px-1.5 py-0.5 font-mono text-[10.5px]', c[2])}>{c[0]} {c[1]}</span>)}
+                          </div>
+                        )
+                      })()}
                       {klineLoading && <div className="py-14 text-center text-xs text-muted">K 线加载中…</div>}
                       {!klineLoading && klineErr && <div className="py-14 text-center text-xs text-bear">{klineErr}</div>}
                       {!klineLoading && !klineErr && kline && kline.klines?.length > 0 && (

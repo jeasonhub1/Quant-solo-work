@@ -263,11 +263,15 @@ def fetch_fund_detail(code: str) -> dict:
 
 
 def fetch_kline(code: str, days: int = 120, fqt: int = 1) -> dict:
-    """场内 ETF/LOF 日 K 线（东财 push2his，前复权）。字段：date/open/close/high/low/volume(手)/amount/pct。"""
+    """场内 ETF/LOF 日 K 线（东财 push2his，前复权）。带 10 分钟内存缓存。字段：date/open/close/high/low/volume(手)/amount/pct。"""
     code = code.strip()
     if not re.fullmatch(r"\d{6}", code):
         raise ValueError("场内代码必须是 6 位数字")
     days = min(max(int(days), 10), 600)
+    ck = (code, days, int(fqt))
+    hit = _KLINE_MEM.get(ck)
+    if hit and time.time() - hit[0] < 600:
+        return hit[1]
     secid = ("1." if code[0] in ("5", "6") else "0.") + code
     url = (
         "https://push2his.eastmoney.com/api/qt/stock/kline/get"
@@ -297,7 +301,130 @@ def fetch_kline(code: str, days: int = 120, fqt: int = 1) -> dict:
                 "turnover": _to_float(p[10]) if len(p) > 10 else None,
             }
         )
-    return {"code": dd.get("code") or code, "name": dd.get("name") or "", "klines": rows, "src": "eastmoney"}
+    res = {"code": dd.get("code") or code, "name": dd.get("name") or "", "klines": rows, "src": "eastmoney"}
+    _KLINE_MEM[ck] = (time.time(), res)
+    return res
+
+
+_KLINE_MEM: dict[tuple, tuple[float, dict]] = {}
+
+
+def _ema(vals: list[float], n: int) -> list[float]:
+    k = 2.0 / (n + 1)
+    out = [vals[0]]
+    for v in vals[1:]:
+        out.append(v * k + out[-1] * (1 - k))
+    return out
+
+
+def _rsi(closes: list[float], n: int = 14):
+    if len(closes) < n + 1:
+        return None
+    gains = losses = 0.0
+    for i in range(1, n + 1):
+        d = closes[i] - closes[i - 1]
+        gains += max(d, 0)
+        losses += max(-d, 0)
+    ag, al = gains / n, losses / n
+    for i in range(n + 1, len(closes)):
+        d = closes[i] - closes[i - 1]
+        ag = (ag * (n - 1) + max(d, 0)) / n
+        al = (al * (n - 1) + max(-d, 0)) / n
+    if al == 0:
+        return 100.0
+    rs = ag / al
+    return round(100 - 100 / (1 + rs), 1)
+
+
+def compute_tech(klines: list[dict]) -> dict | None:
+    """从日 K 计算常用技术指标（均线/MACD/RSI14/量比/20日区间位置/阶段涨跌），给专家做技术面研判。"""
+    bars = [k for k in klines if k.get("close") is not None]
+    if len(bars) < 30:
+        return None
+    closes = [float(k["close"]) for k in bars]
+    vols = [float(k.get("volume") or 0) for k in bars]
+    last = bars[-1]
+
+    def ma(n):
+        return round(sum(closes[-n:]) / n, 4) if len(closes) >= n else None
+
+    ma5, ma10, ma20, ma60 = ma(5), ma(10), ma(20), ma(60)
+    if ma5 and ma10 and ma20:
+        if ma5 > ma10 > ma20:
+            align = "多头排列"
+        elif ma5 < ma10 < ma20:
+            align = "空头排列"
+        else:
+            align = "均线纠缠"
+    else:
+        align = "数据不足"
+    ema12, ema26 = _ema(closes, 12), _ema(closes, 26)
+    dif_line = [a - b for a, b in zip(ema12, ema26)]
+    dea_line = _ema(dif_line, 9)
+    dif, dea = dif_line[-1], dea_line[-1]
+    hist = (dif - dea) * 2
+    prev_hist = (dif_line[-2] - dea_line[-2]) * 2 if len(dif_line) > 1 else None
+    vol5 = sum(vols[-6:-1]) / 5 if len(vols) >= 6 and sum(vols[-6:-1]) > 0 else None
+    hi20, lo20 = max(closes[-20:]), min(closes[-20:])
+    hi60, lo60 = max(closes[-min(60, len(closes)):]), min(closes[-min(60, len(closes)):])
+    pos20 = round((closes[-1] - lo20) / (hi20 - lo20) * 100, 1) if hi20 > lo20 else None
+
+    def ret(n):
+        return round((closes[-1] / closes[-1 - n] - 1) * 100, 2) if len(closes) > n else None
+
+    return {
+        "as_of": last.get("date"),
+        "bars": len(bars),
+        "last": round(closes[-1], 4),
+        "pct": last.get("pct"),
+        "ma5": ma5, "ma10": ma10, "ma20": ma20, "ma60": ma60,
+        "ma_align": align,
+        "vs_ma20_pct": round((closes[-1] / ma20 - 1) * 100, 2) if ma20 else None,
+        "vs_ma60_pct": round((closes[-1] / ma60 - 1) * 100, 2) if ma60 else None,
+        "rsi14": _rsi(closes, 14),
+        "macd": {"dif": round(dif, 4), "dea": round(dea, 4), "hist": round(hist, 4), "hist_prev": round(prev_hist, 4) if prev_hist is not None else None},
+        "vol_ratio5": round(vols[-1] / vol5, 2) if vol5 else None,
+        "ret5": ret(5), "ret20": ret(20), "ret60": ret(60),
+        "high20": round(hi20, 4), "low20": round(lo20, 4), "pos20_pct": pos20,
+        "high60": round(hi60, 4), "low60": round(lo60, 4),
+        "recent": [{"date": k.get("date"), "close": round(float(k["close"]), 4), "pct": k.get("pct")} for k in bars[-8:]],
+    }
+
+
+def etf_tech_payload() -> list[dict]:
+    """每只自选基金：对应场内参考 ETF 的技术指标（无场内映射的标注原因）。"""
+    m = {x["fund_code"]: x for x in _etf_map_all()}
+    out = []
+    for f in _funds():
+        code = f["code"]
+        mp = m.get(code) or {}
+        etf = mp.get("etf_code") or ""
+        rec = {
+            "fund_code": code,
+            "fund_name": f.get("name") or code,
+            "basket": f.get("basket"),
+            "watch": bool(f.get("watch")),
+            "etf_code": etf or None,
+            "etf_name": mp.get("etf_name") or None,
+            "map_source": mp.get("source") or "none",
+            "tracked_index": mp.get("tracked_index") or None,
+        }
+        if not etf:
+            rec["note"] = "无对应场内 ETF（债券/主动等），不做场内技术分析"
+            out.append(rec)
+            continue
+        try:
+            data = fetch_kline(etf, 120, 1)
+            tech = compute_tech(data["klines"])
+            if tech:
+                rec.update(tech)
+                rec["etf_name"] = data.get("name") or rec["etf_name"]
+            else:
+                rec["note"] = "K 线不足 30 根，无法计算技术指标"
+        except Exception as e:  # noqa: BLE001
+            rec["note"] = f"K 线获取失败: {str(e)[:80]}"
+        out.append(rec)
+    return out
 
 
 def _exchange_symbol(code: str) -> str | None:
@@ -786,6 +913,7 @@ def export_daily() -> dict:
         "summary": enriched["summary"],
         "profile": {**enriched["profile"], "readonly_hint": "现金、目标配比 N1、规则来自 market-app 账本，只读；调仓建议按此口径给出"},
         "baskets": enriched["baskets"],
+        "etf_tech": etf_tech_payload(),
         "strategy": get_strategy()["content"],
         "strategy_updated_at": get_strategy()["updated_at"],
         "data_errors": enriched["errors"],
@@ -971,6 +1099,10 @@ def setup(registrar: BackendExtensionRegistrar) -> None:
             return JSONResponse({"ok": True, **rec})
         except ValueError as e:
             return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+
+    @router.get("/etf-tech")
+    def etf_tech() -> dict:
+        return {"ok": True, "items": etf_tech_payload(), "fetched_at": _now_str()}
 
     @router.get("/kline")
     def kline(code: str = Query(""), days: int = Query(120), fqt: int = Query(1)) -> JSONResponse:

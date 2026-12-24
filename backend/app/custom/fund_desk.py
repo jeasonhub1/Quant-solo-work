@@ -681,12 +681,24 @@ def enrich_funds() -> dict:
     funds = _funds()
     codes = [f["code"] for f in funds]
     navs, quotes, errors = {}, {}, []
+    today = _today()
+    try:
+        etf_maps = {m["fund_code"]: m for m in _etf_map_all()}
+    except Exception:  # noqa: BLE001
+        etf_maps = {}
     if codes:
         try:
             navs = fetch_fund_navs(codes)
         except Exception as e:
             errors.append(f"净值接口失败: {e}")
         syms = {s: f["code"] for f in funds if (s := _exchange_symbol(f["code"]))}
+        # 场外基金映射的场内 ETF 也一并取行情，用于盘中/收盘后的当日涨跌估算
+        for f in funds:
+            mp = etf_maps.get(f["code"]) or {}
+            ec = mp.get("etf_code") or ""
+            sym = _exchange_symbol(ec) if ec else None
+            if sym and sym not in syms:
+                syms[sym] = ec
         if syms:
             try:
                 q = fetch_quotes(list(syms.keys()))
@@ -719,6 +731,39 @@ def enrich_funds() -> dict:
         mv = shares * price if (price is not None and shares) else None
         pnl = (price - cost) * shares if (price is not None and shares and cost) else None
         pnl_pct = ((price / cost - 1) * 100) if (price is not None and cost) else None
+        # ---- 当日盈亏（按“今天”的口径，优先级：场内现价 > 今日已公布净值 > 盘中估值 > 映射ETF涨跌估算）
+        day_pnl = day_pct = day_date = day_src = None
+        day_est = False
+        if shares:
+            if f.get("category") == "etf" and q and q.get("prev_close"):
+                day_pnl = shares * (q["price"] - q["prev_close"])
+                day_pct = q.get("pct")
+                day_date = (q.get("time") or "")[:10] or today
+                day_src = "场内现价"
+            elif nav is not None and nav_date == today and nav_pct is not None:
+                day_pct = nav_pct
+                day_pnl = shares * nav * nav_pct / 100.0
+                day_date = nav_date
+                day_src = "今日净值"
+            elif nav is not None and n.get("est_pct") is not None and (n.get("est_time") or today)[:10] == today:
+                day_pct = n.get("est_pct")
+                if n.get("est_nav") is not None:
+                    day_pnl = shares * (n["est_nav"] - nav)
+                else:
+                    day_pnl = shares * nav * day_pct / 100.0
+                day_date = today
+                day_src = "盘中估值"
+                day_est = True
+            else:
+                mp = etf_maps.get(code) or {}
+                ec = mp.get("etf_code") or ""
+                qe = quotes.get(ec) if ec else None
+                if qe and nav is not None and qe.get("pct") is not None and (qe.get("time") or "")[:10] == today:
+                    day_pct = qe.get("pct")
+                    day_pnl = shares * nav * day_pct / 100.0
+                    day_date = today
+                    day_src = f"估算·{qe.get('name') or ec}({ec})"
+                    day_est = True
         out.append(
             {
                 **f,
@@ -736,6 +781,11 @@ def enrich_funds() -> dict:
                 "market_value": round(mv, 2) if mv is not None else None,
                 "pnl": round(pnl, 2) if pnl is not None else None,
                 "pnl_pct": round(pnl_pct, 2) if pnl_pct is not None else None,
+                "day_pnl": round(day_pnl, 2) if day_pnl is not None else None,
+                "day_pnl_pct": round(day_pct, 2) if day_pct is not None else None,
+                "day_pnl_date": day_date,
+                "day_pnl_src": day_src,
+                "day_pnl_estimated": bool(day_est),
             }
         )
     total_mv = round(sum(x["market_value"] for x in out if x["market_value"] is not None), 2)
@@ -743,6 +793,11 @@ def enrich_funds() -> dict:
     for x in out:
         x["weight"] = round(x["market_value"] / total_mv * 100, 2) if (x["market_value"] is not None and total_mv) else None
     total_pnl = round(sum(x["pnl"] for x in out if x["pnl"] is not None), 2) if out else 0.0
+    day_cov = [x for x in out if x.get("day_pnl") is not None]
+    total_day_pnl = round(sum(x["day_pnl"] for x in day_cov), 2) if day_cov else 0.0
+    cov_mv = sum(x["market_value"] for x in day_cov if x.get("market_value") is not None)
+    cov_prev_mv = cov_mv - total_day_pnl
+    total_day_pnl_pct = round(total_day_pnl / cov_prev_mv * 100, 2) if (day_cov and cov_prev_mv > 0) else None
     baskets, profile = _basket_allocation(out, total_mv)
     return {
         "funds": out,
@@ -755,6 +810,12 @@ def enrich_funds() -> dict:
             "total_cost": total_cost,
             "total_pnl": total_pnl,
             "total_pnl_pct": round(total_pnl / total_cost * 100, 2) if total_cost else None,
+            "total_day_pnl": total_day_pnl,
+            "total_day_pnl_pct": total_day_pnl_pct,
+            "day_pnl_date": today,
+            "day_pnl_covered": len(day_cov),
+            "day_pnl_estimated_count": sum(1 for x in day_cov if x.get("day_pnl_estimated")),
+            "day_pnl_pending": [x["code"] for x in out if x.get("day_pnl") is None and (x.get("shares") or 0) > 0],
             "cash_amount": profile["cash_amount"],
             "cash_pct": profile["cash_pct"],
             "total_assets": profile["total_assets"],
@@ -789,7 +850,7 @@ def build_snapshot() -> dict:
             for i in [{"code": x["code"], "name": x["name"], "close": x["price"], "pct": x["pct"], "change": x["change"], "open": x["open"], "high": x["high"], "low": x["low"], "amount_wan": x["amount_wan"]} for x in iq]
         ],
         "funds": [
-            {k: x.get(k) for k in ("code", "name", "category", "basket", "watch", "shares", "cost", "nav", "nav_date", "nav_pct", "est_pct", "price", "price_date", "price_pct", "price_src", "market_value", "pnl", "pnl_pct", "weight")}
+            {k: x.get(k) for k in ("code", "name", "category", "basket", "watch", "shares", "cost", "nav", "nav_date", "nav_pct", "est_pct", "price", "price_date", "price_pct", "price_src", "market_value", "pnl", "pnl_pct", "weight", "day_pnl", "day_pnl_pct", "day_pnl_date", "day_pnl_src", "day_pnl_estimated")}
             for x in enriched["funds"]
         ],
         "summary": enriched["summary"],

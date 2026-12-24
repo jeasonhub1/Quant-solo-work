@@ -17,10 +17,13 @@ interface FundRow {
   est_nav: number | null; est_pct: number | null
   price: number | null; price_date: string | null; price_pct: number | null; price_src: string
   market_value: number | null; pnl: number | null; pnl_pct: number | null; weight: number | null
+  day_pnl?: number | null; day_pnl_pct?: number | null; day_pnl_date?: string | null; day_pnl_src?: string | null; day_pnl_estimated?: boolean
 }
 interface Summary {
   count: number; watch_count?: number; total_market_value: number; total_cost: number
   total_pnl: number; total_pnl_pct: number | null; missing_price: string[]
+  total_day_pnl?: number | null; total_day_pnl_pct?: number | null; day_pnl_date?: string | null
+  day_pnl_covered?: number; day_pnl_estimated_count?: number; day_pnl_pending?: string[]
   cash_amount?: number; cash_pct?: number | null; total_assets?: number; invested_pct?: number | null
 }
 interface BasketRow {
@@ -616,18 +619,25 @@ export function FundDesk() {
         </div>
 
         {/* 汇总（含现金，口径对齐 market-app 账本） */}
-        <div className="grid grid-cols-2 gap-2 md:grid-cols-3 xl:grid-cols-6">
+        <div className="grid grid-cols-2 gap-2 md:grid-cols-4 xl:grid-cols-7">
           {[
-            { k: '总资产（含现金）', v: fmtMoney(summary?.total_assets), c: '' },
-            { k: '持仓市值', v: fmtMoney(summary?.total_market_value), c: '' },
-            { k: '现金', v: `${fmtMoney(summary?.cash_amount)}${summary?.cash_pct != null ? ` · ${fmt(summary.cash_pct, 1)}%` : ''}`, c: '' },
-            { k: '浮动盈亏', v: fmtMoney(summary?.total_pnl), c: upDown(summary?.total_pnl) },
-            { k: '累计收益率', v: summary?.total_pnl_pct == null ? '—' : `${sign(summary.total_pnl_pct)}%`, c: upDown(summary?.total_pnl_pct) },
-            { k: '自选数量 / 仓位', v: `${summary?.count ?? '—'} 只${summary?.invested_pct != null ? ` · ${fmt(summary.invested_pct, 1)}%` : ''}`, c: '' },
+            { k: '总资产（含现金）', v: fmtMoney(summary?.total_assets), c: '', sub: '' },
+            { k: '持仓市值', v: fmtMoney(summary?.total_market_value), c: '', sub: '' },
+            {
+              k: '当日盈亏',
+              v: summary?.total_day_pnl == null ? '—' : fmtMoney(summary.total_day_pnl),
+              c: upDown(summary?.total_day_pnl),
+              sub: summary ? `${summary.total_day_pnl_pct == null ? '' : `${sign(summary.total_day_pnl_pct)}% · `}已覆盖 ${summary.day_pnl_covered ?? 0}/${summary.count} 只${(summary.day_pnl_estimated_count || 0) > 0 ? `（${summary.day_pnl_estimated_count} 只估算）` : ''}` : '',
+            },
+            { k: '现金', v: `${fmtMoney(summary?.cash_amount)}${summary?.cash_pct != null ? ` · ${fmt(summary.cash_pct, 1)}%` : ''}`, c: '', sub: '' },
+            { k: '浮动盈亏', v: fmtMoney(summary?.total_pnl), c: upDown(summary?.total_pnl), sub: '' },
+            { k: '累计收益率', v: summary?.total_pnl_pct == null ? '—' : `${sign(summary.total_pnl_pct)}%`, c: upDown(summary?.total_pnl_pct), sub: '' },
+            { k: '自选数量 / 仓位', v: `${summary?.count ?? '—'} 只${summary?.invested_pct != null ? ` · ${fmt(summary.invested_pct, 1)}%` : ''}`, c: '', sub: '' },
           ].map(s => (
-            <div key={s.k} className="rounded-card border border-border bg-surface px-3 py-2">
+            <div key={s.k} className="rounded-card border border-border bg-surface px-3 py-2" title={s.k === '当日盈亏' ? '口径：场内现价 > 今日已公布净值 > 盘中估值 > 映射场内 ETF 涨跌估算；未覆盖的场外基金待当晚净值公布后更新' : undefined}>
               <div className="text-[11px] text-muted">{s.k}</div>
               <div className={cn('font-mono text-lg font-semibold', s.c)}>{s.v}</div>
+              {s.sub && <div className="truncate text-[10.5px] text-muted">{s.sub}</div>}
             </div>
           ))}
         </div>
@@ -680,7 +690,7 @@ export function FundDesk() {
             <section className="rounded-card border border-border bg-surface">
               <div className="flex items-center justify-between border-b border-border px-4 py-2.5">
                 <h2 className="text-sm font-semibold">我的自选基金 <span className="ml-1 text-[11px] font-normal text-muted">{funds.length ? `（${funds.length} 只${summary?.watch_count ? ` · 观察仓 ${summary.watch_count} 只` : ''}）` : ''}</span></h2>
-                <span className="text-[11px] text-muted">场外按最新净值 · 场内 ETF/LOF 按实时现价</span>
+                <span className="text-[11px] text-muted">场外按最新净值 · 场内 ETF/LOF 按实时现价 · 当日盈亏「估」= 按映射场内 ETF 涨跌估算，待净值公布后为准</span>
               </div>
               <div className="overflow-auto">
                 <table className="w-full text-xs">
@@ -694,6 +704,7 @@ export function FundDesk() {
                       <th className="px-2 py-2 text-right font-normal">最新净值 / 现价</th>
                       <th className="px-2 py-2 text-right font-normal">净值日</th>
                       <th className="px-2 py-2 text-right font-normal">当日涨跌</th>
+                      <th className="px-2 py-2 text-right font-normal">当日盈亏</th>
                       <th className="px-2 py-2 text-right font-normal">市值</th>
                       <th className="px-2 py-2 text-right font-normal">浮动盈亏</th>
                       <th className="px-2 py-2 text-right font-normal">收益率</th>
@@ -703,7 +714,7 @@ export function FundDesk() {
                   </thead>
                   <tbody>
                     {funds.length === 0 && (
-                      <tr><td colSpan={13} className="px-3 py-8 text-center text-muted">还没有关注的基金，在下方输入代码或名称添加第一只。</td></tr>
+                      <tr><td colSpan={14} className="px-3 py-8 text-center text-muted">还没有关注的基金，在下方输入代码或名称添加第一只。</td></tr>
                     )}
                     {funds.map(f => {
                       const pctDay = f.category === 'etf' && f.price_pct != null ? f.price_pct : (f.est_pct ?? f.nav_pct)
@@ -724,6 +735,9 @@ export function FundDesk() {
                           <td className="px-2 py-2 text-right font-mono">{f.price == null ? <span className="text-muted">[缺失]</span> : <>{fmt(f.price, 4)} <span className="text-[10.5px] text-muted">{tag}</span></>}</td>
                           <td className="px-2 py-2 text-right font-mono text-[11px] text-muted">{f.price_date || '—'}</td>
                           <td className={cn('px-2 py-2 text-right font-mono', upDown(pctDay))}>{pctDay == null ? '—' : `${sign(pctDay)}%`}</td>
+                          <td className={cn('px-2 py-2 text-right font-mono', upDown(f.day_pnl))} title={f.day_pnl_src ? `${f.day_pnl_src} · ${f.day_pnl_date || ''}` : '待今日净值公布'}>
+                            {f.day_pnl == null ? <span className="text-muted">—</span> : <>{fmtMoney(f.day_pnl)}{f.day_pnl_estimated && <span className="ml-0.5 text-[10px] text-muted">估</span>}</>}
+                          </td>
                           <td className="px-2 py-2 text-right font-mono">{fmtMoney(f.market_value)}</td>
                           <td className={cn('px-2 py-2 text-right font-mono', upDown(f.pnl))}>{fmtMoney(f.pnl)}</td>
                           <td className={cn('px-2 py-2 text-right font-mono', upDown(f.pnl_pct))}>{f.pnl_pct == null ? '—' : `${sign(f.pnl_pct)}%`}</td>
@@ -874,7 +888,7 @@ export function FundDesk() {
                         {snapDetail.funds?.length > 0 && (
                           <div className="max-h-40 overflow-auto">
                             <table className="w-full text-[11.5px]">
-                              <thead><tr className="text-muted"><th className="py-1 text-left font-normal">基金</th><th className="text-right font-normal">净值/现价</th><th className="text-right font-normal">日期</th><th className="text-right font-normal">涨跌</th><th className="text-right font-normal">市值</th></tr></thead>
+                              <thead><tr className="text-muted"><th className="py-1 text-left font-normal">基金</th><th className="text-right font-normal">净值/现价</th><th className="text-right font-normal">日期</th><th className="text-right font-normal">涨跌</th><th className="text-right font-normal">当日盈亏</th><th className="text-right font-normal">市值</th></tr></thead>
                               <tbody>
                                 {snapDetail.funds.map(f => (
                                   <tr key={f.code} className="border-t border-border/50">
@@ -882,6 +896,7 @@ export function FundDesk() {
                                     <td className="py-1 text-right font-mono">{fmt(f.price, 4)}</td>
                                     <td className="py-1 text-right font-mono text-muted">{f.price_date || '—'}</td>
                                     <td className={cn('py-1 text-right font-mono', upDown(f.price_pct))}>{f.price_pct == null ? '—' : `${sign(f.price_pct)}%`}</td>
+                                    <td className={cn('py-1 text-right font-mono', upDown(f.day_pnl))} title={f.day_pnl_src || ''}>{f.day_pnl == null ? '—' : `${fmtMoney(f.day_pnl)}${f.day_pnl_estimated ? ' 估' : ''}`}</td>
                                     <td className="py-1 text-right font-mono">{fmtMoney(f.market_value)}</td>
                                   </tr>
                                 ))}

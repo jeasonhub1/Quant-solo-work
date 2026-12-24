@@ -27,6 +27,7 @@ from fastapi.responses import JSONResponse
 
 from app.custom import fund_desk as FD
 from app.custom import fund_desk_dsh as DSH
+from app.custom import market_desk as MK
 from app.extensions import BACKEND_EXTENSION_API_VERSION, BackendExtensionRegistrar, ExtensionContext
 
 EXTENSION_ID = "stock-desk.workbench"
@@ -123,7 +124,7 @@ def _stock_tech(code: str) -> dict | None:
     tech = FD.compute_tech(k.get("klines") or [])
     if tech:
         tech["kline_name"] = k.get("name")
-        tech["src"] = "东财日K·前复权"
+        tech["src"] = {"eastmoney": "东财日K·前复权", "tencent": "腾讯日K·前复权", "sina": "新浪日K"}.get(k.get("src") or "", k.get("src") or "")
     return tech
 
 
@@ -277,8 +278,16 @@ def _fact_lines(facts: dict) -> str:
 def _task_prompt(date: str, facts_list: list[dict]) -> str:
     codes_block = "\n".join(f"【{x['code']} {x.get('name') or ''}】" for x in facts_list)
     data_block = "\n\n".join(_fact_lines(x) for x in facts_list)
+    market_block = ""
+    try:
+        brief = MK._market_brief(MK.latest_snapshot())
+        if brief:
+            market_block = brief + "\n\n"
+    except Exception:  # noqa: BLE001
+        market_block = ""
     return (
         f"你是个人股票观察台的 dsh 内核投研助手。今天是 {date}。下面给出 {len(facts_list)} 只观察股的实时行情与日K技术指标（东方财富/腾讯，前复权）。\n"
+        "每只股票的分析需结合当日大盘环境（若下附市场快照）判断相对强弱；市场快照缺失时不要臆造大盘数据。\n"
         "请对每只股票【分别】给出独立分析，不要合并、不要遗漏。输出必须严格按以下格式：每只股票先单独一行标题（原样照抄下面的标题行，只允许这几种字符），再写正文：\n"
         f"{codes_block}\n\n"
         "每只股票正文用 Markdown，固定四个小节：\n"
@@ -287,6 +296,8 @@ def _task_prompt(date: str, facts_list: list[dict]) -> str:
         "## 关键位与情景\n（支撑位：20日低点/MA20；压力位：20日高点；给出向上观察条件「若放量站上X…」与向下风险条件「若跌破Y…」，用价位区间表述）\n"
         "## 风险与观察点\n（2-3 条，含技术面失效条件与仓位/情绪风险）\n\n"
         "硬性红线：只做分析研判，不给具体买卖金额指令、不下单、不承诺收益、不预测确定性涨跌；最后每只股票段落末尾单独一行写：以上仅供参考，不构成投资建议。\n\n"
+        "【市场环境】\n"
+        f"{market_block or '（当日市场快照缺失）'}\n\n"
         "【股票数据】\n"
         f"{data_block}"
     )

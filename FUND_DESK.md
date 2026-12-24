@@ -24,8 +24,11 @@
 | `frontend/src/custom/fund-desk/` | 前端扩展：导航「基金工作台」，路由 `/fund-desk` |
 | `backend/app/custom/stock_desk.py` | 个股观察台后端：`/api/custom/stock-desk/*`（观察股、实时行情+日K技术指标、dsh 逐股分析、每日定时） |
 | `frontend/src/custom/stock-desk/` | 个股观察台前端：导航「个股观察台」，路由 `/stock-desk` |
+| `backend/app/custom/market_data.py` | 公共行情数据层：腾讯实时行情、日K三源兜底（东财→腾讯→新浪）、新浪全市场广度、数据源健康状态 |
+| `backend/app/custom/market_desk.py` | 每日市场快照：`/api/custom/market-desk/*`、`/api/custom/market-data/health`，落盘 `data/market_daily/YYYY-MM-DD.json` |
 | `dsh/`、`.dsh/skills/daily-rebalance/` | dsh 命令行助手、Agent 预设与「每日调仓」技能说明 |
-| `start-fund-desk.ps1` | Windows 一键启动脚本 |
+| `start-fund-desk.ps1` / `stop-fund-desk.ps1` | Windows 一键启动（自动备份、端口检查、`-Background` 后台、`-NoBrowser`）/ 停止脚本 |
+| `scripts/backup_data.ps1` | 数据备份：`backups/data-时间戳.zip`（fund_desk、stock_desk、market_daily、.env），保留最近 14 份 |
 
 ## 启用方式
 
@@ -72,6 +75,21 @@
 | POST | `/api/custom/stock-desk/analyses/delete` | 删除一条分析 `{id}` |
 | GET/POST | `/api/custom/stock-desk/config` | 读取/保存自动分析设置 `{auto_enabled, auto_time}` |
 | GET | `/api/custom/stock-desk/runs` | 最近的运行记录 |
+
+### 每日市场快照 MarketDesk 与公共数据层
+
+`backend/app/custom/market_data.py` 是所有扩展共用的行情层：腾讯实时行情（`qt.gtimg.cn`）、日 K 三层兜底（东财 `push2his` → 腾讯 `fqkline` → 新浪 `getKLineData`）、新浪全市场广度（`hs_a` 分页汇总涨跌家数与两市成交额）。每个数据源的成功/失败时间与错误摘要记录在内存中。
+
+`backend/app/custom/market_desk.py` 在交易日 **15:10** 之后自动采集一份当日市场快照，落盘 `data/market_daily/YYYY-MM-DD.json`（不入库），内容：8 大指数收盘/涨跌幅/成交额、全市场上涨/下跌/平盘家数与两市成交额、情绪温度标签（按上涨占比：<15% 冰点 / <35% 偏冷 / <65% 中性 / <85% 偏暖 / 其余过热）、基金映射 ETF 的技术指标摘要。个股观察台的 dsh 事实包会自动附带最近一份快照的【市场环境】摘要。
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/custom/market-data/health` | 公共数据层各源健康状态（ok / cooling / down / untested、最近成功失败时间、冷却剩余秒数、缓存条数） |
+| GET | `/api/custom/market-desk/health` | 市场快照模块健康检查（数据目录、自动采集时间） |
+| GET | `/api/custom/market-desk/latest` | 最近一份快照全文 |
+| GET | `/api/custom/market-desk/daily?limit=60` | 快照日期列表（含上证收盘、涨跌家数、成交额、情绪标签） |
+| GET | `/api/custom/market-desk/daily/{day}` | 指定日期快照全文 |
+| POST | `/api/custom/market-desk/snapshot` | 手动采集 `{date?, force?}`（默认今天、强制刷新；`force=false` 且已有则复用） |
 
 ## 接口
 

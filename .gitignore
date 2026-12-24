@@ -126,3 +126,5 @@ relicensing/
 
 # ===== FundDesk：dsh 内核运行目录（含本机会话/任务文本，绝不入库） =====
 dsh_home/
+
+backups/

@@ -194,6 +194,7 @@ export function FundDesk() {
   const [dshPicked, setDshPicked] = useState<Record<string, boolean>>({})
   const [dshQuestion, setDshQuestion] = useState('')
   const [dshRunning, setDshRunning] = useState(false)
+  const [dshStage, setDshStage] = useState('')
   const [dshResult, setDshResult] = useState<DshRun | null>(null)
 
   // 表单
@@ -363,30 +364,44 @@ export function FundDesk() {
     if (experts.length === 0) { toast('至少选择一位专家'); return }
     setDshRunning(true)
     setDshResult(null)
+    setDshStage('提交任务…')
     try {
+      // 异步任务 + 轮询：一次研判 60~120 秒，不再用一个长请求等结果（浏览器/代理会判「请求超时」）
       const res = await fetch(`${API}/dsh/run`, {
         method: 'POST', credentials: 'include',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ question: dshQuestion.trim(), experts, save_advice: true }),
       })
-      const text = await res.text()
-      let json: any = {}
-      try { json = text ? JSON.parse(text) : {} } catch { /* ignore */ }
-      if (!json || (!json.final && !json.error)) {
-        json = { status: 'error', error: json?.detail || `${res.status} ${res.statusText}` }
+      const start = await res.json().catch(() => null)
+      if (!start?.job_id) throw new Error(start?.detail || start?.error || `${res.status} ${res.statusText}`)
+      const jobId = start.job_id as string
+      const deadline = Date.now() + 10 * 60 * 1000
+      let finalJob: DshRun | null = null
+      while (Date.now() < deadline) {
+        await new Promise(r => window.setTimeout(r, 1500))
+        const r2 = await fetch(`${API}/dsh/run/${jobId}`, { credentials: 'include' })
+        const j2 = await r2.json().catch(() => null)
+        if (!r2.ok || !j2 || j2.ok === false) throw new Error(j2?.error || j2?.detail || `${r2.status} ${r2.statusText}`)
+        if (j2.stage) setDshStage(j2.stage)
+        if (Array.isArray(j2.tool_calls) && j2.tool_calls.length) {
+          setDshResult({ status: 'running', tool_calls: j2.tool_calls, created_at: j2.created_at })
+        }
+        if (j2.status && j2.status !== 'running') { finalJob = j2 as DshRun; break }
       }
-      setDshResult(json as DshRun)
-      if (json.status === 'ok') {
+      if (!finalJob) throw new Error('等待超过 10 分钟仍未完成，请稍后查看后端日志或运行记录')
+      setDshResult(finalJob)
+      if (finalJob.status === 'ok') {
         toast('dsh 内核研判完成，已写入今日调仓建议')
         await loadAdvices()
       } else {
-        toast(`dsh 运行未成功：${json.error || '未知错误'}`)
+        toast(`dsh 运行未成功：${finalJob.error || finalJob.status || '未知错误'}`)
       }
     } catch (e: any) {
       setDshResult({ status: 'error', error: e?.message || '网络异常' })
       toast(`dsh 运行失败：${e?.message || '网络异常'}`)
     } finally {
       setDshRunning(false)
+      setDshStage('')
     }
   }
 
@@ -689,12 +704,12 @@ export function FundDesk() {
                 >
                   {dshRunning ? 'dsh 运行中…（约 1 分钟）' : '运行 dsh 内核'}
                 </button>
-                {dshRunning && <div className="text-[11px] text-muted">dsh 正在启动并逐一调用专家 MCP 工具，请稍候…</div>}
+                {dshRunning && <div className="text-[11px] text-accent">dsh 运行中：{dshStage || '启动中…'}（可关闭页面，稍后回来看结果）</div>}
                 {dshResult && (
                   <div className="rounded-btn border border-border bg-base/40 p-3">
                     <div className="mb-1 flex flex-wrap items-center gap-1.5 text-[11px]">
-                      <span className={cn('rounded-full px-2 py-0.5', dshResult.status === 'ok' ? 'bg-emerald-500/15 text-emerald-500' : 'bg-rose-500/15 text-rose-400')}>
-                        {dshResult.status === 'ok' ? 'dsh 运行完成' : `未成功（${dshResult.status || 'error'}）`}
+                      <span className={cn('rounded-full px-2 py-0.5', dshResult.status === 'ok' ? 'bg-emerald-500/15 text-emerald-500' : dshResult.status === 'running' ? 'bg-accent/15 text-accent' : 'bg-rose-500/15 text-rose-400')}>
+                        {dshResult.status === 'ok' ? 'dsh 运行完成' : dshResult.status === 'running' ? 'dsh 运行中…' : `未成功（${dshResult.status || 'error'}）`}
                       </span>
                       {dshResult.duration_s != null && <span className="text-muted">耗时 {dshResult.duration_s}s</span>}
                       {dshResult.created_at && <span className="ml-auto text-[10.5px] text-muted">{dshResult.created_at}</span>}

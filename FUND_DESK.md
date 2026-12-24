@@ -58,8 +58,9 @@
 | POST | `/api/custom/fund-desk/advices/delete` | 删除建议 |
 | GET | `/api/custom/fund-desk/export/daily` | 给 Agent 的一站式数据包（含 baskets/profile/recent_advices） |
 | GET | `/api/custom/fund-desk/dsh/status` | dsh 内核与专家就绪状态 |
-| POST | `/api/custom/fund-desk/dsh/run` | 运行 dsh 内核（`{question, experts, save_advice}`） |
-| GET | `/api/custom/fund-desk/dsh/runs` | 运行历史 |
+| POST | `/api/custom/fund-desk/dsh/run` | 启动一次研判，默认异步：立即返回 `job_id`（`{question, experts, save_advice}`；`{"sync":true}` 可同步等待完整结果） |
+| GET | `/api/custom/fund-desk/dsh/run/{job_id}` | 轮询任务进度（`stage` 当前阶段、`tool_calls` 已调用专家、`status` running/ok/error）与最终结果 |
+| GET | `/api/custom/fund-desk/dsh/runs` | 最近的运行历史（含失败记录） |
 
 接口沿用 TSP 的会话鉴权（`POST /api/auth/login` 写 HttpOnly Cookie），命令行可用 `dsh/fd.ps1`。
 

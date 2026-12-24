@@ -167,20 +167,63 @@ def _task_prompt(question: str, date: str, fact_json: str, picked: list[dict]) -
         "调用时把下面【事实包 JSON】原样填入 context_json 参数；然后把各专家结论与你自己的核对综合成最终中文回答。\n"
         "硬性红线：只做分析研判与调仓建议，不下单、不执行资金操作、不承诺收益、不预测确定性涨跌；\n"
         "口径：持仓带 basket 篮子；profile 含现金 cash_amount、目标配比 N1（plan.targets）、规则 rules 与 exit_policy；\n"
-        "baskets 是各篮子当前占比 vs 目标占比（含现金总资产口径），请重点对照目标偏离与现金比例给建议（偏离 band 约 ±10 个百分点内视为均衡）；\n"
+        "baskets 是各篮子当前占比 vs 目标占比（含现金总资产口径，±10 个百分点只是参考均衡带，不是必须交易的指令）；\n"
+        "站在用户利益上判断「今天到底值不值得动」：若偏离在参考带内、现金充裕、数据不足，或交易成本/赎回费/持有期约束不划算，\n"
+        "或没有明显优势，就明确选「持有观望（不调仓）」并说明复核条件；只有偏离或机会足够大时才给具体动作，不要为了给建议而硬凑调仓。\n"
         "只用事实包里的数字，缺失写「数据缺失」；结尾必须写「以上仅供参考，不构成投资建议。」\n"
         "最终回答用 Markdown，结构：\n"
-        "## 今日结论\n（一句话：持有观望 / 小幅加仓 / 小幅减仓 / 结构调整 四选一）\n"
-        "## 市场环境\n## 持仓诊断\n## 操作建议\n（如有：1-3 条，写代码、名称、方向、幅度区间、依据、执行时点；不改动则写无）\n"
+        "## 今日结论\n（一句话：持有观望（不调仓） / 小幅加仓 / 小幅减仓 / 结构调整 四选一，并说明「今天动/不动的核心理由」）\n"
+        "## 市场环境\n## 持仓诊断\n## 操作建议\n（1-3 条或写「今天不调仓」；如给动作：写代码、名称、方向、幅度区间、依据、执行时点）\n"
         "## 触发复核条件\n"
         f"【事实包 JSON（与基金工作台 export/daily 同源，date={date}）】\n{fact_json}\n"
         f"【用户问题】\n{question or '请基于以上事实给出今日调仓建议。'}"
     )
 
 
+def _new_state() -> dict:
+    return {"final": "", "session_id": "", "tool_calls": [], "usage": None, "error": "", "event_count": 0}
+
+
+def _consume_event(ev: dict, out: dict, tool_names: dict) -> None:
+    """把单条 dsh --json 事件并入 out（整段解析与流式进度共用）。"""
+    out["event_count"] += 1
+    tp = str(ev.get("type") or "")
+    if tp == "session":
+        out["session_id"] = str(ev.get("sessionId") or "")
+    elif tp == "final":
+        out["final"] = str(ev.get("text") or "")
+        reason = ev.get("reason") or {}
+        if isinstance(reason, dict) and reason.get("kind") not in (None, "completed"):
+            out["error"] = str(reason.get("kind"))
+    elif tp == "error":
+        out["error"] = str(ev.get("message") or ev.get("error") or ev.get("text") or "error")[:400]
+    elif tp == "status":
+        usage = ev.get("usage")
+        if isinstance(usage, dict):
+            acc = out.get("usage") or {"inputTokens": 0, "outputTokens": 0, "cacheReadTokens": 0, "totalTokens": 0}
+            for k in ("inputTokens", "outputTokens", "cacheReadTokens", "totalTokens"):
+                if isinstance(usage.get(k), (int, float)):
+                    acc[k] = acc.get(k, 0) + int(usage.get(k))
+            out["usage"] = acc
+    # 工具调用事件：不同版本字段略有差异，做宽松兼容
+    if any(k in tp.lower() for k in ("tool", "mcp")):
+        data = ev.get("data") if isinstance(ev.get("data"), dict) else ev
+        name = str(
+            data.get("name") or data.get("toolName") or data.get("tool") or data.get("tool_name") or ev.get("name") or ""
+        )
+        call_id = str(data.get("callId") or data.get("id") or data.get("toolCallId") or "")
+        if name:
+            if "call" in tp.lower() or "start" in tp.lower() or "request" in tp.lower():
+                tool_names[call_id or name] = name
+                out["tool_calls"].append({"name": name, "kind": "call", "args": str(data.get("arguments") or data.get("input") or "")[:400]})
+            elif "result" in tp.lower() or "end" in tp.lower() or "response" in tp.lower():
+                res = data.get("result") or data.get("output") or data.get("text") or ""
+                out["tool_calls"].append({"name": name, "kind": "result", "text": str(res)[:600]})
+
+
 def _summarize_events(stdout: str) -> dict:
-    """解析 dsh --json 的 NDJSON 事件流。"""
-    out: dict = {"final": "", "session_id": "", "tool_calls": [], "usage": None, "error": "", "event_count": 0}
+    """解析整段 dsh --json 的 NDJSON 事件流（非流式场景用）。"""
+    out = _new_state()
     tool_names: dict[str, str] = {}
     for raw in stdout.splitlines():
         raw = raw.strip()
@@ -190,40 +233,41 @@ def _summarize_events(stdout: str) -> dict:
             ev = json.loads(raw)
         except Exception:
             continue
-        out["event_count"] += 1
-        tp = str(ev.get("type") or "")
-        if tp == "session":
-            out["session_id"] = str(ev.get("sessionId") or "")
-        elif tp == "final":
-            out["final"] = str(ev.get("text") or "")
-            reason = ev.get("reason") or {}
-            if isinstance(reason, dict) and reason.get("kind") not in (None, "completed"):
-                out["error"] = str(reason.get("kind"))
-        elif tp == "error":
-            out["error"] = str(ev.get("message") or ev.get("error") or ev.get("text") or "error")[:400]
-        elif tp == "status":
-            usage = ev.get("usage")
-            if isinstance(usage, dict):
-                acc = out.get("usage") or {"inputTokens": 0, "outputTokens": 0, "cacheReadTokens": 0, "totalTokens": 0}
-                for k in ("inputTokens", "outputTokens", "cacheReadTokens", "totalTokens"):
-                    if isinstance(usage.get(k), (int, float)):
-                        acc[k] = acc.get(k, 0) + int(usage.get(k))
-                out["usage"] = acc
-        # 工具调用事件：不同版本字段略有差异，做宽松兼容
-        if any(k in tp.lower() for k in ("tool", "mcp")):
-            data = ev.get("data") if isinstance(ev.get("data"), dict) else ev
-            name = str(
-                data.get("name") or data.get("toolName") or data.get("tool") or data.get("tool_name") or ev.get("name") or ""
-            )
-            call_id = str(data.get("callId") or data.get("id") or data.get("toolCallId") or "")
-            if name:
-                if "call" in tp.lower() or "start" in tp.lower() or "request" in tp.lower():
-                    tool_names[call_id or name] = name
-                    out["tool_calls"].append({"name": name, "kind": "call", "args": str(data.get("arguments") or data.get("input") or "")[:400]})
-                elif "result" in tp.lower() or "end" in tp.lower() or "response" in tp.lower():
-                    res = data.get("result") or data.get("output") or data.get("text") or ""
-                    out["tool_calls"].append({"name": name, "kind": "result", "text": str(res)[:600]})
+        _consume_event(ev, out, tool_names)
     return out
+
+
+def _tool_label(name: str) -> str:
+    if name == "skill":
+        return "投研技能 daily-rebalance"
+    for e in EXPERTS:
+        if e["tool"] == name or e["server"] in name:
+            return e["name"]
+    return name
+
+
+def _stage_from_event(ev: dict) -> str:
+    """把事件翻成给页面看的中文进度短语。"""
+    tp = str(ev.get("type") or "")
+    if tp == "session":
+        return "dsh 会话已建立"
+    if tp == "thinking":
+        return "模型思考中…"
+    if tp == "text":
+        return "模型撰写结论中…"
+    if tp == "tool_call":
+        data = ev if isinstance(ev.get("input"), (dict, str)) else (ev.get("data") if isinstance(ev.get("data"), dict) else ev)
+        name = str(data.get("name") or data.get("tool") or data.get("toolName") or ev.get("name") or "").strip()
+        return f"调用 {_tool_label(name)} 中…" if name else "调用工具中…"
+    if tp == "tool_result":
+        data = ev if isinstance(ev.get("result"), str) else (ev.get("data") if isinstance(ev.get("data"), dict) else ev)
+        name = str(data.get("name") or data.get("tool") or data.get("toolName") or ev.get("name") or "").strip()
+        return f"{_tool_label(name)} 已返回，继续分析…" if name else "工具已返回，继续分析…"
+    if tp == "status":
+        phase = str(ev.get("phase") or "")
+        if phase == "step_end":
+            return f"第 {ev.get('step', '?')} 步完成，继续…"
+    return ""
 
 
 def _compact_facts(payload: dict) -> dict:
@@ -271,7 +315,7 @@ def _load_facts() -> dict:
         return {"date": _today(), "indices": [], "holdings": [], "summary": {}, "data_errors": [f"取数失败: {e}"]}
 
 
-def _run_dsh(question: str, expert_ids: list[str], timeout: int = 300) -> dict:
+def _run_dsh(question: str, expert_ids: list[str], timeout: int = 300, on_progress=None) -> dict:
     key = _api_key()
     dsh = _dsh_bin()
     node = _node_exe()
@@ -304,41 +348,176 @@ def _run_dsh(question: str, expert_ids: list[str], timeout: int = 300) -> dict:
     )
     # 注意：--patch 必须放在 --profile 之前，否则会被当作 headless app 的参数而报 unknown option
     cmd = [node, str(dsh), "--patch", str(patch_path), "--profile", "headless", "--json", "-"]
-    t0 = time.time()
-    # 注意：Windows 下用管道喂 8KB 以上任务文本给 node，子进程会读不到 stdin 而静默退出；
-    # 改为写任务文件 + stdin 重定向，实测稳定。
     task_path = _DSH_HOME / "task_latest.txt"
     task_path.write_text(task, encoding="utf-8")
+    cwd = str(_PROJECT_DIR / "dsh_home" if (_PROJECT_DIR / "dsh_home").exists() else _PROJECT_DIR)
+    out = _new_state()
+    tool_names: dict[str, str] = {}
+    stderr_chunks: list[bytes] = []
+    timed_out = {"v": False}
+    p0 = time.time()
+    proc = None
     try:
         with open(task_path, "rb") as fin:
-            proc = subprocess.run(
-                cmd,
-                stdin=fin,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                cwd=str(_PROJECT_DIR / "dsh_home" if (_PROJECT_DIR / "dsh_home").exists() else _PROJECT_DIR),
-                env=env,
-                timeout=timeout,
+            proc = subprocess.Popen(
+                cmd, stdin=fin, stdout=subprocess.PIPE, stderr=subprocess.PIPE, cwd=cwd, env=env, bufsize=0
             )
-        stdout = proc.stdout.decode("utf-8", errors="replace")
-        stderr = proc.stderr.decode("utf-8", errors="replace")
-        info = _summarize_events(stdout)
-        duration = round(time.time() - t0, 1)
-        status = "ok" if (proc.returncode == 0 and info["final"]) else "error"
-        err = info.get("error") or ("" if status == "ok" else (stderr.strip()[-500:] or f"exit code {proc.returncode}"))
+
+            def _drain_err() -> None:
+                try:
+                    for chunk in iter(lambda: proc.stderr.read(4096), b""):
+                        stderr_chunks.append(chunk)
+                except Exception:
+                    pass
+
+            t_err = threading.Thread(target=_drain_err, daemon=True)
+            t_err.start()
+
+            def _killer() -> None:
+                timed_out["v"] = True
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+
+            timer = threading.Timer(timeout, _killer)
+            timer.daemon = True
+            timer.start()
+            try:
+                # 逐行读 NDJSON，实时更新进度（前端轮询可见「正在调用 市场研判…」）
+                for raw in iter(proc.stdout.readline, b""):
+                    line = raw.decode("utf-8", errors="replace").strip()
+                    if not line.startswith("{"):
+                        continue
+                    try:
+                        ev = json.loads(line)
+                    except Exception:
+                        continue
+                    _consume_event(ev, out, tool_names)
+                    if on_progress is not None:
+                        try:
+                            on_progress(_stage_from_event(ev), list(out["tool_calls"]))
+                        except Exception:
+                            pass
+                rc = proc.wait()
+            finally:
+                timer.cancel()
+                try:
+                    proc.stdout.close()
+                except Exception:
+                    pass
+                t_err.join(timeout=3)
+        stderr = b"".join(stderr_chunks).decode("utf-8", errors="replace")
+        duration = round(time.time() - p0, 1)
+        if timed_out["v"]:
+            return {"status": "timeout", "error": f"dsh 运行超过 {timeout} 秒已终止", "duration_s": duration, "tool_calls": out["tool_calls"]}
+        status = "ok" if (rc == 0 and out["final"]) else "error"
+        err = out.get("error") or ("" if status == "ok" else (stderr.strip()[-500:] or f"exit code {rc}"))
         return {
             "status": status,
-            "final": info["final"],
-            "session_id": info["session_id"],
-            "tool_calls": info["tool_calls"],
-            "usage": info["usage"],
-            "event_count": info["event_count"],
+            "final": out["final"],
+            "session_id": out["session_id"],
+            "tool_calls": out["tool_calls"],
+            "usage": out["usage"],
+            "event_count": out["event_count"],
             "duration_s": duration,
             "error": err,
             "model": "dsh 默认模型 (deepseek-flash)",
         }
-    except subprocess.TimeoutExpired:
-        return {"status": "timeout", "error": f"dsh 运行超过 {timeout} 秒已终止", "duration_s": round(time.time() - t0, 1)}
+    except Exception as e:  # noqa: BLE001
+        if proc is not None and proc.poll() is None:
+            try:
+                proc.kill()
+            except Exception:
+                pass
+        return {"status": "error", "error": f"启动 dsh 失败: {e}", "duration_s": round(time.time() - p0, 1)}
+
+
+# --------------------------------------------------------------------------- 运行任务（异步，避免前端长时间等待超时）
+_JOBS: dict[str, dict] = {}
+_JOBS_LOCK = threading.Lock()
+_JOBS_KEEP = 20
+
+
+def _persist_run(rec: dict, save_advice: bool) -> int | None:
+    """把一次运行结果写入 advices.json（可选）与 dsh_runs.json，返回 advice_id。"""
+    advice_id = None
+    if rec.get("status") == "ok" and rec.get("final") and save_advice:
+        # 标题取结论正文的第一行（跳过 ## 小标题），让列表一眼能看出今天是加仓/减仓/观望
+        lines = [ln.strip() for ln in rec["final"].splitlines() if ln.strip()]
+        title = next((ln.replace("**", "") for ln in lines if not ln.startswith("#")), "dsh 综合研判")
+        title = title[:80] or "dsh 综合研判"
+        with _LOCK:
+            items = _read("advices.json", [])
+            new_id = max([a.get("id", 0) for a in items], default=0) + 1
+            items.append(
+                {
+                    "id": new_id,
+                    "date": rec["date"],
+                    "agent": "dsh 内核",
+                    "role": "综合研判",
+                    "title": title,
+                    "content": rec["final"],
+                    "created_at": _now(),
+                }
+            )
+            _write("advices.json", items)
+            advice_id = new_id
+    rec["advice_id"] = advice_id
+    with _LOCK:
+        items = _read("dsh_runs.json", [])
+        items.insert(0, rec)
+        _write("dsh_runs.json", items[:50])
+    return advice_id
+
+
+def _bg_run(job_id: str, question: str, exp_ids: list[str], save_advice: bool, date: str) -> None:
+    job = _JOBS[job_id]
+
+    def on_progress(stage: str, tool_calls: list) -> None:
+        with _JOBS_LOCK:
+            if stage:
+                job["stage"] = stage
+            job["tool_calls"] = tool_calls
+
+    res = _run_dsh(question, exp_ids, on_progress=on_progress)
+    rec = {
+        "id": uuid.uuid4().hex[:12],
+        "job_id": job_id,
+        "created_at": job["created_at"],
+        "date": date,
+        "question": question,
+        "experts": exp_ids,
+        "status": res.get("status"),
+        "final": res.get("final", ""),
+        "error": res.get("error", ""),
+        "session_id": res.get("session_id", ""),
+        "tool_calls": res.get("tool_calls") or [],
+        "usage": res.get("usage"),
+        "duration_s": res.get("duration_s"),
+        "model": res.get("model", ""),
+    }
+    advice_id = _persist_run(rec, save_advice)
+    with _JOBS_LOCK:
+        job.update(
+            {
+                "status": rec["status"],
+                "stage": "完成" if rec["status"] == "ok" else "失败",
+                "final": rec["final"],
+                "error": rec["error"],
+                "session_id": rec["session_id"],
+                "tool_calls": rec["tool_calls"],
+                "usage": rec["usage"],
+                "duration_s": rec["duration_s"],
+                "advice_id": advice_id,
+                "finished_at": _now(),
+            }
+        )
+        # 只保留最近若干条任务，防止内存里无限堆积
+        if len(_JOBS) > _JOBS_KEEP:
+            for k in list(_JOBS.keys())[:-_JOBS_KEEP]:
+                if _JOBS[k].get("status") != "running":
+                    _JOBS.pop(k, None)
 
 
 # --------------------------------------------------------------------------- extension
@@ -372,6 +551,12 @@ def setup(registrar: BackendExtensionRegistrar) -> None:
 
     @router.post("/run")
     async def run(request: Request) -> JSONResponse:
+        """启动一次 dsh 内核研判。
+
+        默认异步：立即返回 {job_id, status:"running"}，前端轮询 GET /dsh/run/{job_id} 取进度与结果
+        （一次研判约 60~120 秒，同步等待容易被浏览器/代理判超时）。
+        传 {"sync": true} 时仍按老方式同步返回完整结果（脚本/调试用）。
+        """
         body = await request.json()
         question = (body.get("question") or "").strip()
         exp_ids = body.get("experts") or [e["id"] for e in EXPERTS]
@@ -380,52 +565,62 @@ def setup(registrar: BackendExtensionRegistrar) -> None:
         valid = {e["id"] for e in EXPERTS}
         exp_ids = [x for x in exp_ids if x in valid] or [e["id"] for e in EXPERTS]
         save_advice = bool(body.get("save_advice", True))
+        date = (body.get("date") or _today()).strip()
 
-        res = _run_dsh(question, exp_ids)
-        rec = {
-            "id": uuid.uuid4().hex[:12],
-            "created_at": _now(),
-            "date": (body.get("date") or _today()).strip(),
-            "question": question,
-            "experts": exp_ids,
-            "status": res.get("status"),
-            "final": res.get("final", ""),
-            "error": res.get("error", ""),
-            "session_id": res.get("session_id", ""),
-            "tool_calls": res.get("tool_calls") or [],
-            "usage": res.get("usage"),
-            "duration_s": res.get("duration_s"),
-            "model": res.get("model", ""),
-        }
-        advice_id = None
-        if rec["status"] == "ok" and rec["final"] and save_advice:
-            # 标题取结论正文的第一行（跳过 ## 小标题），让列表一眼能看出今天是加仓/减仓/观望
-            lines = [ln.strip() for ln in rec["final"].splitlines() if ln.strip()]
-            title = next((ln.replace("**", "") for ln in lines if not ln.startswith("#")), "dsh 综合研判")
-            title = title[:80] or "dsh 综合研判"
-            with _LOCK:
-                items = _read("advices.json", [])
-                new_id = max([a.get("id", 0) for a in items], default=0) + 1
-                items.append(
-                    {
-                        "id": new_id,
-                        "date": rec["date"],
-                        "agent": "dsh 内核",
-                        "role": "综合研判",
-                        "title": title,
-                        "content": rec["final"],
-                        "created_at": _now(),
-                    }
-                )
-                _write("advices.json", items)
-                advice_id = new_id
-        rec["advice_id"] = advice_id
-        with _LOCK:
-            items = _read("dsh_runs.json", [])
-            items.insert(0, rec)
-            _write("dsh_runs.json", items[:50])
-        code = 200 if rec["status"] == "ok" else 502
-        return JSONResponse({"ok": rec["status"] == "ok", **rec}, status_code=code)
+        if body.get("sync"):
+            res = _run_dsh(question, exp_ids)
+            rec = {
+                "id": uuid.uuid4().hex[:12],
+                "created_at": _now(),
+                "date": date,
+                "question": question,
+                "experts": exp_ids,
+                "status": res.get("status"),
+                "final": res.get("final", ""),
+                "error": res.get("error", ""),
+                "session_id": res.get("session_id", ""),
+                "tool_calls": res.get("tool_calls") or [],
+                "usage": res.get("usage"),
+                "duration_s": res.get("duration_s"),
+                "model": res.get("model", ""),
+            }
+            _persist_run(rec, save_advice)
+            code = 200 if rec["status"] == "ok" else 502
+            return JSONResponse({"ok": rec["status"] == "ok", **rec}, status_code=code)
+
+        with _JOBS_LOCK:
+            running = [j for j in _JOBS.values() if j.get("status") == "running"]
+            if running:
+                # 同一时间只跑一个 dsh（同 DSH_HOME 并发会互相干扰），直接返回正在跑的那个
+                job = running[0]
+                return JSONResponse({"ok": True, "job_id": job["job_id"], "status": "running", "stage": job.get("stage", ""), "reused": True})
+            job_id = uuid.uuid4().hex[:12]
+            _JOBS[job_id] = {
+                "job_id": job_id,
+                "status": "running",
+                "stage": "准备事实包…",
+                "created_at": _now(),
+                "date": date,
+                "question": question,
+                "experts": exp_ids,
+                "tool_calls": [],
+                "final": "",
+                "error": "",
+                "duration_s": None,
+                "advice_id": None,
+            }
+        threading.Thread(target=_bg_run, args=(job_id, question, exp_ids, save_advice, date), daemon=True, name=f"dsh-{job_id}").start()
+        return JSONResponse({"ok": True, "job_id": job_id, "status": "running", "stage": "准备事实包…"}, status_code=202)
+
+    @router.get("/run/{job_id}")
+    def run_status(job_id: str) -> JSONResponse:
+        with _JOBS_LOCK:
+            job = _JOBS.get(job_id)
+            snap = dict(job) if job else None
+        if not snap:
+            return JSONResponse({"ok": False, "error": "任务不存在或已过期（后端重启会丢失进行中的任务）"}, status_code=404)
+        snap["ok"] = True
+        return JSONResponse(snap)
 
     registrar.include_router(router)
 

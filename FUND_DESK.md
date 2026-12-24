@@ -91,7 +91,7 @@
 | GET | `/api/custom/fund-desk/export/daily` | 给 Agent 的一站式数据包（含 baskets/profile/recent_advices） |
 | GET | `/api/custom/fund-desk/etf-map?refresh=1` | 每只自选基金对应的场内参考 ETF（自动匹配：跟踪指数 INDEXCODE 一致 + 同公司优先） |
 | POST | `/api/custom/fund-desk/etf-map` | 手动指定 `{fund_code, etf_code}`；`etf_code` 传空字符串恢复自动匹配 |
-| GET | `/api/custom/fund-desk/kline?code=515180&days=365&fqt=1` | 场内 ETF/LOF 日 K 线（东财 push2his，前复权） |
+| GET | `/api/custom/fund-desk/kline?code=515180&days=365&fqt=1` | 场内 ETF/LOF/股票日 K 线（前复权；数据源按 东财 push2his → 腾讯 fqkline → 新浪日K 自动兜底，每源重试 2 次，东财失败后冷却 5 分钟，10 分钟内存缓存；返回 `src` 标注来源） |
 | GET | `/api/custom/fund-desk/etf-tech` | 每只自选基金对应场内 ETF 的技术指标（均线/MACD/RSI14/量比/20日区间/支撑压力，供技术分析专家与页面标签） |
 | GET/POST | `/api/custom/fund-desk/strategy` | 读取 / 保存「我的策略」Markdown |
 | GET | `/api/custom/fund-desk/dsh/status` | dsh 内核与专家就绪状态 |

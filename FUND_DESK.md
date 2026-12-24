@@ -3,6 +3,9 @@
 在开源项目 [tick-stock-panel](https://github.com/shy3130/tick-stock-panel)（MIT）之上，通过其官方扩展机制新增的「基金工作台」模块：
 
 - 关注基金的自选、净值走势、成本/份额/浮动盈亏、每日快照归档
+- 场外基金 → 对应场内 ETF 的自动映射与日 K 线（蜡烛图 + MA5/10/20 + 成交量，前复权；支持手动指定/恢复自动）
+- 观察仓：自选基金可勾选「观察仓」，单列在篮子表且不参与六篮子目标偏离
+- 「我的策略」：页面里编辑保存（`data/fund_desk/strategy.md`），自动注入 dsh 事实包 `strategy` 字段与专家分析
 - A 股 8 大指数实时行情（腾讯）与基金净值/估值（东方财富）
 - 六篮子配置 vs 目标方案（N1）的偏离对照，含现金口径
 - dsh（DeepSeek Harness）内核驱动的四位投研专家（市场研判 / 基金诊断 / 调仓策略 / 风控复核），给出当日调仓建议并写回「今日调仓建议」
@@ -33,8 +36,11 @@
 
 运行时数据全部写入 `data/fund_desk/`（已被 `.gitignore` 忽略，不入库）：
 
-- `funds.json`：自选基金（含 `basket` 篮子字段）
+- `funds.json`：自选基金（含 `basket` 篮子字段、`watch` 观察仓标记）
 - `profile.json`：现金、目标配比方案、规则、过期纪律等（可选；没有则按纯持仓口径计算）
+- `strategy.md`：我的投资策略（用户在页面编辑保存；不存在时返回按 profile 生成的默认初稿）
+- `etf_map.json`：场外基金 → 场内参考 ETF 映射（`source=auto/manual/none`）
+- `etf_universe.json`：场内 ETF 名录缓存（东财 `fundcode_search.js`，7 天刷新）
 - `nav_history/`：本地净值历史缓存
 - `snapshots.json`：每日快照
 - `advices.json`、`dsh_runs.json`：调仓建议与 dsh 内核运行记录
@@ -48,7 +54,7 @@
 | GET | `/api/custom/fund-desk/health` | 健康检查 |
 | GET | `/api/custom/fund-desk/indices` | 8 大指数实时行情与近几日收盘 |
 | GET | `/api/custom/fund-desk/funds` | 自选基金 + 汇总 + 篮子对比 + profile |
-| POST | `/api/custom/fund-desk/funds` | 新增或更新自选（code/name/shares/cost/note） |
+| POST | `/api/custom/fund-desk/funds` | 新增或更新自选（code/name/shares/cost/note/watch/basket） |
 | POST | `/api/custom/fund-desk/funds/delete` | 删除自选 |
 | GET | `/api/custom/fund-desk/search?q=` | 基金搜索（东财） |
 | GET | `/api/custom/fund-desk/history?code=&size=` | 基金历史净值 |
@@ -57,6 +63,10 @@
 | GET/POST | `/api/custom/fund-desk/advices` | 建议查询 / 手动写入 |
 | POST | `/api/custom/fund-desk/advices/delete` | 删除建议 |
 | GET | `/api/custom/fund-desk/export/daily` | 给 Agent 的一站式数据包（含 baskets/profile/recent_advices） |
+| GET | `/api/custom/fund-desk/etf-map?refresh=1` | 每只自选基金对应的场内参考 ETF（自动匹配：跟踪指数 INDEXCODE 一致 + 同公司优先） |
+| POST | `/api/custom/fund-desk/etf-map` | 手动指定 `{fund_code, etf_code}`；`etf_code` 传空字符串恢复自动匹配 |
+| GET | `/api/custom/fund-desk/kline?code=515180&days=365&fqt=1` | 场内 ETF/LOF 日 K 线（东财 push2his，前复权） |
+| GET/POST | `/api/custom/fund-desk/strategy` | 读取 / 保存「我的策略」Markdown |
 | GET | `/api/custom/fund-desk/dsh/status` | dsh 内核与专家就绪状态 |
 | POST | `/api/custom/fund-desk/dsh/run` | 启动一次研判，默认异步：立即返回 `job_id`（`{question, experts, save_advice}`；`{"sync":true}` 可同步等待完整结果） |
 | GET | `/api/custom/fund-desk/dsh/run/{job_id}` | 轮询任务进度（`stage` 当前阶段、`tool_calls` 已调用专家、`status` running/ok/error）与最终结果 |

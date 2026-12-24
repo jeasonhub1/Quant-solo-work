@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import * as echarts from 'echarts'
 import { PageHeader } from '@/components/PageHeader'
 import { cn } from '@/lib/cn'
 
@@ -10,6 +11,7 @@ interface IndexQuote {
 interface FundRow {
   code: string; name: string; category: 'etf' | 'otc' | string
   basket?: string | null
+  watch?: boolean
   shares: number; cost: number; note?: string
   nav: number | null; nav_date: string | null; nav_pct: number | null
   est_nav: number | null; est_pct: number | null
@@ -17,12 +19,20 @@ interface FundRow {
   market_value: number | null; pnl: number | null; pnl_pct: number | null; weight: number | null
 }
 interface Summary {
-  count: number; total_market_value: number; total_cost: number
+  count: number; watch_count?: number; total_market_value: number; total_cost: number
   total_pnl: number; total_pnl_pct: number | null; missing_price: string[]
   cash_amount?: number; cash_pct?: number | null; total_assets?: number; invested_pct?: number | null
 }
 interface BasketRow {
-  group: string; amount: number; actual_pct: number | null; target_pct: number | null; diff_pt: number | null
+  group: string; amount: number; actual_pct: number | null; target_pct: number | null; diff_pt: number | null; is_watch?: boolean
+}
+interface EtfMapItem {
+  fund_code: string; fund_name?: string; etf_code: string; etf_name?: string
+  tracked_index?: string; source: 'auto' | 'manual' | 'none' | string; note?: string; updated_at?: string
+}
+interface KlinePoint {
+  date: string; open: number; close: number; high: number; low: number
+  volume: number; amount?: number | null; pct?: number | null
 }
 interface Profile {
   source?: string; as_of?: string; cash_amount?: number; cash_pct?: number | null
@@ -128,6 +138,90 @@ function NavChart({ points, cost }: { points: NavPoint[]; cost: number }) {
   )
 }
 
+/** 场内 ETF 日 K 线（前复权）：蜡烛图 + MA5/10/20 + 成交量；红涨绿跌（A 股习惯） */
+function KlineChart({ points, days }: { points: KlinePoint[]; days: number }) {
+  const boxRef = useRef<HTMLDivElement | null>(null)
+  const chartRef = useRef<echarts.ECharts | null>(null)
+
+  useEffect(() => {
+    const el = boxRef.current
+    if (!el) return
+    if (!chartRef.current) chartRef.current = echarts.init(el)
+    const ch = chartRef.current
+    const data = points.slice(-days)
+    if (!data.length) { ch.clear(); return }
+    const dates = data.map(d => d.date)
+    const closes = data.map(d => d.close)
+    const ma = (n: number) => closes.map((_, i) => {
+      if (i < n - 1) return null
+      let s = 0
+      for (let k = i - n + 1; k <= i; k++) s += closes[k]
+      return +(s / n).toFixed(4)
+    })
+    const UP = '#f04438', DOWN = '#12b76a', GRID = 'rgba(138,148,166,0.14)', MUTED = '#8a94a6'
+    ch.setOption({
+      animation: false,
+      backgroundColor: 'transparent',
+      legend: { top: 0, left: 4, itemWidth: 14, itemHeight: 8, textStyle: { color: MUTED, fontSize: 10 }, data: ['MA5', 'MA10', 'MA20'] },
+      tooltip: {
+        trigger: 'axis', axisPointer: { type: 'cross' }, backgroundColor: 'rgba(20,22,28,0.94)', borderColor: '#333a46',
+        textStyle: { color: '#e5e7eb', fontSize: 11 },
+        formatter: (ps: any) => {
+          const arr = Array.isArray(ps) ? ps : [ps]
+          const k = arr.find((p: any) => p.seriesType === 'candlestick')
+          if (!k) return ''
+          const i = k.dataIndex
+          const d = data[i]
+          const col = d.close >= d.open ? UP : DOWN
+          const amt = d.amount == null ? '—' : `${(d.amount / 1e8).toFixed(2)}亿`
+          const lines = [
+            `<b>${d.date}</b>`,
+            `开 ${d.open.toFixed(3)}　收 <span style="color:${col}">${d.close.toFixed(3)}</span>`,
+            `高 ${d.high.toFixed(3)}　低 ${d.low.toFixed(3)}`,
+            `涨跌 <span style="color:${col}">${d.pct == null ? '—' : `${d.pct > 0 ? '+' : ''}${d.pct.toFixed(2)}%`}</span>　成交 ${amt}`,
+          ]
+          for (const s of arr.filter((p: any) => p.seriesType === 'line')) lines.push(`${s.marker} ${s.seriesName} ${s.value == null ? '—' : Number(s.value).toFixed(4)}`)
+          return lines.join('<br/>')
+        },
+      },
+      axisPointer: { link: [{ xAxisIndex: 'all' }] },
+      grid: [
+        { left: 52, right: 14, top: 26, height: '58%' },
+        { left: 52, right: 14, top: '74%', height: '16%' },
+      ],
+      xAxis: [
+        { type: 'category', data: dates, boundaryGap: true, axisLine: { lineStyle: { color: GRID } }, axisLabel: { color: MUTED, fontSize: 10 }, axisTick: { show: false } },
+        { type: 'category', gridIndex: 1, data: dates, boundaryGap: true, axisLine: { lineStyle: { color: GRID } }, axisLabel: { show: false }, axisTick: { show: false } },
+      ],
+      yAxis: [
+        { scale: true, position: 'left', axisLabel: { color: MUTED, fontSize: 10, formatter: (v: number) => v.toFixed(3) }, splitLine: { lineStyle: { color: GRID } }, axisLine: { show: false } },
+        { scale: true, gridIndex: 1, axisLabel: { show: false }, splitLine: { show: false }, axisLine: { show: false } },
+      ],
+      series: [
+        {
+          name: 'K线', type: 'candlestick', data: data.map(d => [d.open, d.close, d.low, d.high]),
+          itemStyle: { color: UP, color0: DOWN, borderColor: UP, borderColor0: DOWN },
+        },
+        { name: 'MA5', type: 'line', data: ma(5), smooth: true, showSymbol: false, lineStyle: { width: 1.2, color: '#f59e0b' } },
+        { name: 'MA10', type: 'line', data: ma(10), smooth: true, showSymbol: false, lineStyle: { width: 1.2, color: '#3b82f6' } },
+        { name: 'MA20', type: 'line', data: ma(20), smooth: true, showSymbol: false, lineStyle: { width: 1.2, color: '#a855f7' } },
+        {
+          name: '成交量', type: 'bar', xAxisIndex: 1, yAxisIndex: 1, data: data.map(d => d.volume),
+          itemStyle: { color: (p: any) => (data[p.dataIndex].close >= data[p.dataIndex].open ? 'rgba(240,68,56,0.55)' : 'rgba(18,183,106,0.55)') },
+        },
+      ],
+    }, true)
+  }, [points, days])
+
+  useEffect(() => {
+    const onResize = () => chartRef.current?.resize()
+    window.addEventListener('resize', onResize)
+    return () => { window.removeEventListener('resize', onResize); chartRef.current?.dispose(); chartRef.current = null }
+  }, [])
+
+  return <div ref={boxRef} className="h-[330px] w-full" />
+}
+
 /** 极简 Markdown 渲染：标题 / 列表 / 加粗 / 表格行，其余按段落展示 */
 function MdLite({ text }: { text: string }) {
   const lines = text.split(/\r?\n/)
@@ -181,6 +275,16 @@ export function FundDesk() {
   const [history, setHistory] = useState<NavPoint[]>([])
   const [histMeta, setHistMeta] = useState('')
   const [range, setRange] = useState(90)
+  const [chartTab, setChartTab] = useState<'nav' | 'kline'>('nav')
+  const [etfMap, setEtfMap] = useState<Record<string, EtfMapItem>>({})
+  const [kline, setKline] = useState<{ code: string; name: string; klines: KlinePoint[] } | null>(null)
+  const [klineLoading, setKlineLoading] = useState(false)
+  const [klineErr, setKlineErr] = useState('')
+  const [mapInput, setMapInput] = useState('')
+  const [strategyText, setStrategyText] = useState('')
+  const [strategyMeta, setStrategyMeta] = useState<{ updated_at: string | null; is_default: boolean } | null>(null)
+  const [strategyDirty, setStrategyDirty] = useState(false)
+  const [strategySaving, setStrategySaving] = useState(false)
 
   const [snaps, setSnaps] = useState<SnapItem[]>([])
   const [activeSnap, setActiveSnap] = useState<string | null>(null)
@@ -203,6 +307,7 @@ export function FundDesk() {
   const [fShares, setFShares] = useState('')
   const [fCost, setFCost] = useState('')
   const [fNote, setFNote] = useState('')
+  const [fWatch, setFWatch] = useState(false)
   const [sug, setSug] = useState<{ code: string; name: string; type?: string; company?: string }[]>([])
   const sugTimer = useRef<number | null>(null)
 
@@ -268,12 +373,52 @@ export function FundDesk() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  const loadEtfMap = useCallback(async (refresh = false): Promise<Record<string, EtfMapItem>> => {
+    try {
+      const j = await req<{ items: EtfMapItem[] }>(`/etf-map${refresh ? '?refresh=1' : ''}`)
+      const m: Record<string, EtfMapItem> = {}
+      for (const it of j.items || []) m[it.fund_code] = it
+      setEtfMap(m)
+      return m
+    } catch { return {} }
+  }, [])
+
+  const fetchKline = useCallback(async (etfCode: string) => {
+    if (!etfCode) { setKline(null); setKlineErr(''); return }
+    setKlineLoading(true); setKlineErr('')
+    try {
+      const j = await req<{ code: string; name: string; klines: KlinePoint[] }>(`/kline?code=${etfCode}&days=365`)
+      setKline(j)
+    } catch (e: any) { setKline(null); setKlineErr(e?.message || 'K线加载失败') } finally { setKlineLoading(false) }
+  }, [])
+
+  const loadStrategy = useCallback(async () => {
+    try {
+      const j = await req<{ content: string; updated_at: string | null; is_default: boolean }>('/strategy')
+      setStrategyText(j.content || '')
+      setStrategyMeta({ updated_at: j.updated_at ?? null, is_default: !!j.is_default })
+      setStrategyDirty(false)
+    } catch { /* ignore */ }
+  }, [])
+
+  const saveStrategy = async () => {
+    if (!strategyText.trim()) { toast('策略内容不能为空'); return }
+    setStrategySaving(true)
+    try {
+      const j = await req<{ content: string; updated_at: string | null; is_default: boolean }>('/strategy', { method: 'POST', body: JSON.stringify({ content: strategyText }) })
+      setStrategyText(j.content || strategyText)
+      setStrategyMeta({ updated_at: j.updated_at ?? null, is_default: !!j.is_default })
+      setStrategyDirty(false)
+      toast('策略已保存，下次运行 dsh 内核会带上这份策略')
+    } catch (e: any) { toast(`保存策略失败：${e.message}`) } finally { setStrategySaving(false) }
+  }
+
   const loadAll = useCallback(async (manual = false) => {
     setLoading(true)
-    await Promise.all([loadIndices(), loadFunds(), loadSnaps(), loadAdvices(), loadDshStatus()])
+    await Promise.all([loadIndices(), loadFunds(), loadSnaps(), loadAdvices(), loadDshStatus(), loadStrategy(), loadEtfMap()])
     setLoading(false)
     if (manual) toast('已刷新')
-  }, [loadIndices, loadFunds, loadSnaps, loadAdvices, loadDshStatus, toast])
+  }, [loadIndices, loadFunds, loadSnaps, loadAdvices, loadDshStatus, loadStrategy, loadEtfMap, toast])
 
   useEffect(() => { void loadAll() }, [loadAll])
   useEffect(() => { void loadAdvices() }, [advDate, loadAdvices])
@@ -290,7 +435,25 @@ export function FundDesk() {
       setHistory(j.history || [])
       setHistMeta(`${j.src === 'local' ? '本地净值记录' : '东方财富净值'} · 共 ${(j.history || []).length} 条${j.warning ? ` · ${j.warning}` : ''}`)
     } catch (e: any) { setHistory([]); setHistMeta(`加载失败：${e.message}`) }
-  }, [])
+    // 场内参考 K 线：用映射表里的 ETF 代码（没有则清空，页面可手动指定）
+    let m = etfMap
+    if (!m[code]) m = await loadEtfMap()
+    const etf = m[code]?.etf_code || ''
+    setMapInput(etf)
+    await fetchKline(etf)
+  }, [etfMap, loadEtfMap, fetchKline])
+
+  const saveEtfMap = async (etfCode: string) => {
+    if (!activeCode) return
+    try {
+      const j = await req<{ etf_code: string; etf_name?: string; source: string }>('/etf-map', { method: 'POST', body: JSON.stringify({ fund_code: activeCode, etf_code: etfCode.trim() }) })
+      toast(j.etf_code ? `已设为场内参考：${j.etf_name || ''}（${j.etf_code}）` : '已清除手动映射，恢复自动匹配')
+      const m = await loadEtfMap(true)
+      const next = m[activeCode]?.etf_code || ''
+      setMapInput(next)
+      await fetchKline(next)
+    } catch (e: any) { toast(`设置失败：${e.message}`) }
+  }
 
   const onCodeInput = (v: string) => {
     setFCode(v); setFName('')
@@ -311,16 +474,17 @@ export function FundDesk() {
     try {
       const j = await req<{ action: string; name: string }>('/funds', {
         method: 'POST',
-        body: JSON.stringify({ code, name: fName || undefined, shares: Number(fShares || 0), cost: Number(fCost || 0), note: fNote.trim() }),
+        body: JSON.stringify({ code, name: fName || undefined, shares: Number(fShares || 0), cost: Number(fCost || 0), note: fNote.trim(), watch: fWatch }),
       })
       toast(`${j.action === 'updated' ? '已更新' : '已添加'}：${j.name || code}`)
-      setFCode(''); setFName(''); setFShares(''); setFCost(''); setFNote(''); setSug([])
+      setFCode(''); setFName(''); setFShares(''); setFCost(''); setFNote(''); setFWatch(false); setSug([])
       await loadFunds()
+      await loadEtfMap()
     } catch (e: any) { toast(`保存失败：${e.message}`) }
   }
 
   const editFund = (f: FundRow) => {
-    setFCode(f.code); setFName(f.name); setFShares(String(f.shares)); setFCost(String(f.cost)); setFNote(f.note || '')
+    setFCode(f.code); setFName(f.name); setFShares(String(f.shares)); setFCost(String(f.cost)); setFNote(f.note || ''); setFWatch(!!f.watch)
   }
 
   const delFund = async (f: FundRow) => {
@@ -476,8 +640,8 @@ export function FundDesk() {
                 <tbody>
                   {baskets.map(b => {
                     const diff = b.diff_pt
-                    const state = diff == null ? '—' : Math.abs(diff) <= 3 ? '均衡' : diff > 0 ? '超配' : '低配'
-                    const stateCls = state === '超配' ? 'bg-amber-500/15 text-amber-500' : state === '低配' ? 'bg-sky-500/15 text-sky-400' : state === '均衡' ? 'bg-emerald-500/15 text-emerald-500' : 'bg-elevated text-muted'
+                    const state = b.is_watch ? '观察仓' : diff == null ? '—' : Math.abs(diff) <= 3 ? '均衡' : diff > 0 ? '超配' : '低配'
+                    const stateCls = state === '观察仓' ? 'bg-violet-500/15 text-violet-400' : state === '超配' ? 'bg-amber-500/15 text-amber-500' : state === '低配' ? 'bg-sky-500/15 text-sky-400' : state === '均衡' ? 'bg-emerald-500/15 text-emerald-500' : 'bg-elevated text-muted'
                     return (
                       <tr key={b.group} className="border-b border-border/50">
                         <td className="px-3 py-1.5 text-foreground">{b.group}</td>
@@ -492,7 +656,7 @@ export function FundDesk() {
                 </tbody>
               </table>
             </div>
-            <div className="px-3 py-1.5 text-[11px] text-muted">偏离 = 当前占比 − 目标占比（目标为 N1 归一化：债/固收+ 31.8% · 红利 22.7% · 黄金 13.6% · 美股 13.6% · 宽基 9.1% · 卫星 9.1%，卫星档含半导体设备与卫星创新药）；|偏离| ≤ 3pt 视为均衡，仅供参考。</div>
+            <div className="px-3 py-1.5 text-[11px] text-muted">偏离 = 当前占比 − 目标占比（目标为 N1 归一化：债/固收+ 31.8% · 红利 22.7% · 黄金 13.6% · 美股 13.6% · 宽基 9.1% · 卫星 9.1%，卫星档含半导体设备与卫星创新药）；|偏离| ≤ 3pt 视为均衡，仅供参考。标为「观察仓」的基金单列，不参与目标偏离计算。</div>
           </section>
         )}
 
@@ -501,7 +665,7 @@ export function FundDesk() {
             {/* 自选基金 */}
             <section className="rounded-card border border-border bg-surface">
               <div className="flex items-center justify-between border-b border-border px-4 py-2.5">
-                <h2 className="text-sm font-semibold">我的自选基金 <span className="ml-1 text-[11px] font-normal text-muted">{funds.length ? `（${funds.length} 只）` : ''}</span></h2>
+                <h2 className="text-sm font-semibold">我的自选基金 <span className="ml-1 text-[11px] font-normal text-muted">{funds.length ? `（${funds.length} 只${summary?.watch_count ? ` · 观察仓 ${summary.watch_count} 只` : ''}）` : ''}</span></h2>
                 <span className="text-[11px] text-muted">场外按最新净值 · 场内 ETF/LOF 按实时现价</span>
               </div>
               <div className="overflow-auto">
@@ -538,6 +702,7 @@ export function FundDesk() {
                           </td>
                           <td className="px-2 py-2">
                             <span className={cn('rounded px-1.5 py-0.5 text-[10.5px]', f.category === 'etf' ? 'bg-sky-500/15 text-sky-400' : 'bg-violet-500/15 text-violet-400')}>{f.category === 'etf' ? '场内' : '场外'}</span>
+                            {f.watch && <span className="ml-1 rounded bg-fuchsia-500/15 px-1.5 py-0.5 text-[10.5px] text-fuchsia-400">观察仓</span>}
                           </td>
                           <td className="px-2 py-2 text-[11px] text-muted" title={f.note || ''}>{f.basket || '—'}</td>
                           <td className="px-2 py-2 text-right font-mono">{fmt(f.shares)}</td>
@@ -560,7 +725,7 @@ export function FundDesk() {
                 </table>
               </div>
               {/* 添加表单 */}
-              <div className="grid grid-cols-1 items-end gap-2 border-t border-border p-3 md:grid-cols-[1.5fr_1fr_1fr_1.3fr_auto]">
+              <div className="grid grid-cols-1 items-end gap-2 border-t border-border p-3 md:grid-cols-[1.5fr_1fr_1fr_1.3fr_auto_auto]">
                 <div className="relative">
                   <label className="text-[11px] text-muted">基金代码 / 名称（自动搜索）</label>
                   <input value={fCode} onChange={e => onCodeInput(e.target.value)} placeholder="如 161725 或输入“沪深300”" className="mt-1 w-full rounded-btn border border-border bg-base px-3 py-1.5 text-sm outline-none focus:border-accent/50" />
@@ -577,25 +742,71 @@ export function FundDesk() {
                 <div><label className="text-[11px] text-muted">持有份额</label><input value={fShares} onChange={e => setFShares(e.target.value)} type="number" min="0" step="0.01" placeholder="0" className="mt-1 w-full rounded-btn border border-border bg-base px-3 py-1.5 font-mono text-sm outline-none focus:border-accent/50" /></div>
                 <div><label className="text-[11px] text-muted">成本价（元/份）</label><input value={fCost} onChange={e => setFCost(e.target.value)} type="number" min="0" step="0.0001" placeholder="0" className="mt-1 w-full rounded-btn border border-border bg-base px-3 py-1.5 font-mono text-sm outline-none focus:border-accent/50" /></div>
                 <div><label className="text-[11px] text-muted">备注</label><input value={fNote} onChange={e => setFNote(e.target.value)} placeholder="选填" className="mt-1 w-full rounded-btn border border-border bg-base px-3 py-1.5 text-sm outline-none focus:border-accent/50" /></div>
+                <label className="flex cursor-pointer items-center gap-1.5 pb-2 text-xs text-secondary" title="观察仓只跟踪/小仓试水，单列不参与六篮子目标偏离">
+                  <input type="checkbox" checked={fWatch} onChange={e => setFWatch(e.target.checked)} className="accent-violet-500" />观察仓
+                </label>
                 <button onClick={() => void saveFund()} className="rounded-btn bg-accent px-4 py-1.5 text-sm font-medium text-white hover:bg-accent/90">保存到自选</button>
               </div>
-              <div className="px-3 pb-3 text-[11px] text-muted">同一代码再次保存即为编辑份额与成本；份额/成本不清楚可填 0，仅跟踪净值。</div>
+              <div className="px-3 pb-3 text-[11px] text-muted">同一代码再次保存即为编辑份额与成本；份额/成本不清楚可填 0 仅跟踪净值；勾选「观察仓」后该基金单列在篮子表「观察仓」行，不算目标偏离。</div>
             </section>
 
-            {/* 净值走势 */}
+            {/* 净值 / 场内 K 线 */}
             <section className="rounded-card border border-border bg-surface p-4">
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <div className="text-sm font-semibold">{activeFund ? `${activeFund.name} · 单位净值走势` : '基金净值走势'}</div>
-                  <div className="text-[11px] text-muted">{activeFund ? histMeta : '点击上表任意一行查看'}</div>
+                  <div className="text-sm font-semibold">{activeFund ? `${activeFund.name} · ${chartTab === 'kline' ? '对应场内 ETF 日K线' : '单位净值走势'}` : '基金走势'}</div>
+                  <div className="text-[11px] text-muted">{activeFund ? (chartTab === 'kline' ? '前复权日K · MA5/10/20 · 成交量（场内参考，非场外净值）' : histMeta) : '点击上表任意一行查看'}</div>
                 </div>
-                <div className="inline-flex overflow-hidden rounded-btn border border-border">
-                  {[{ n: 30, l: '近1月' }, { n: 90, l: '近3月' }, { n: 180, l: '近半年' }, { n: 365, l: '近1年' }].map(r => (
-                    <button key={r.n} onClick={() => setRange(r.n)} className={cn('px-2.5 py-1 text-[11px]', range === r.n ? 'bg-accent text-white' : 'text-secondary hover:bg-elevated')}>{r.l}</button>
-                  ))}
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="inline-flex overflow-hidden rounded-btn border border-border">
+                    {[{ k: 'nav' as const, l: '场外净值' }, { k: 'kline' as const, l: '场内K线' }].map(t => (
+                      <button key={t.k} onClick={() => setChartTab(t.k)} className={cn('px-2.5 py-1 text-[11px]', chartTab === t.k ? 'bg-accent text-white' : 'text-secondary hover:bg-elevated')}>{t.l}</button>
+                    ))}
+                  </div>
+                  <div className="inline-flex overflow-hidden rounded-btn border border-border">
+                    {[{ n: 30, l: '近1月' }, { n: 90, l: '近3月' }, { n: 180, l: '近半年' }, { n: 365, l: '近1年' }].map(r => (
+                      <button key={r.n} onClick={() => setRange(r.n)} className={cn('px-2.5 py-1 text-[11px]', range === r.n ? 'bg-accent text-white' : 'text-secondary hover:bg-elevated')}>{r.l}</button>
+                    ))}
+                  </div>
                 </div>
               </div>
-              <NavChart points={visibleHistory} cost={activeFund?.cost || 0} />
+              {chartTab === 'nav' && <NavChart points={visibleHistory} cost={activeFund?.cost || 0} />}
+              {chartTab === 'kline' && (
+                activeFund ? (() => {
+                  const mp = etfMap[activeFund.code]
+                  return (
+                    <>
+                      <div className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px]">
+                        <span className="text-muted">对应场内参考：</span>
+                        {mp?.etf_code
+                          ? <b className="text-foreground">{mp.etf_name || ''} <span className="font-mono">{mp.etf_code}</span></b>
+                          : <span className="text-muted">未自动匹配（债券/主动/QDII 等没有同指数 ETF）</span>}
+                        {mp?.source === 'manual' && <span className="rounded bg-accent/15 px-1.5 py-0.5 text-[10px] text-accent">手动指定</span>}
+                        {mp?.source === 'auto' && mp?.tracked_index && <span className="text-muted">跟踪 {mp.tracked_index}{mp.note ? ` · ${mp.note}` : ''}</span>}
+                        <span className="ml-auto inline-flex items-center gap-1">
+                          <input value={mapInput} onChange={e => setMapInput(e.target.value)} placeholder="场内代码 如 515180" className="w-[132px] rounded-btn border border-border bg-base px-2 py-0.5 font-mono text-[11px] outline-none focus:border-accent/50" />
+                          <button onClick={() => void saveEtfMap(mapInput)} className="rounded-btn border border-border px-2 py-0.5 text-[11px] hover:border-accent/40">设为参考</button>
+                          {mp?.source === 'manual' && <button onClick={() => void saveEtfMap('')} className="rounded-btn border border-border px-2 py-0.5 text-[11px] text-muted hover:text-accent">恢复自动</button>}
+                        </span>
+                      </div>
+                      {klineLoading && <div className="py-14 text-center text-xs text-muted">K 线加载中…</div>}
+                      {!klineLoading && klineErr && <div className="py-14 text-center text-xs text-bear">{klineErr}</div>}
+                      {!klineLoading && !klineErr && kline && kline.klines?.length > 0 && (
+                        <>
+                          <div className="mb-1 flex items-center gap-3 text-[11px] text-muted">
+                            <span>{kline.name}（{kline.code}）</span>
+                            <span className="font-mono">最新 {kline.klines[kline.klines.length - 1].date} 收 {fmt(kline.klines[kline.klines.length - 1].close, 3)}</span>
+                            <span className={upDown(kline.klines[kline.klines.length - 1].pct)}>{sign(kline.klines[kline.klines.length - 1].pct)}%</span>
+                            <span>显示近 {Math.min(range, kline.klines.length)} 个交易日 / 共 {kline.klines.length} 天</span>
+                          </div>
+                          <KlineChart points={kline.klines} days={range} />
+                        </>
+                      )}
+                      {!klineLoading && !klineErr && !kline && <div className="py-14 text-center text-xs text-muted">暂无场内参考：可在上方填一个跟踪同指数的 ETF 代码（如 510310、515180）作为走势参考。</div>}
+                    </>
+                  )
+                })() : <div className="py-14 text-center text-xs text-muted">点击上表任意一行查看</div>
+              )}
             </section>
 
             {/* 每日快照 */}
@@ -656,6 +867,31 @@ export function FundDesk() {
           {/* 右侧：建议 */}
           <div className="space-y-3">
             <section className="rounded-card border border-border bg-surface">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2.5">
+                <h2 className="text-sm font-semibold">我的策略 <span className="ml-1 text-[11px] font-normal text-muted">（注入 dsh 事实包 strategy 字段）</span></h2>
+                <span className="text-[11px] text-muted">
+                  {strategyDirty ? '有未保存修改' : strategyMeta?.is_default ? '当前为默认初稿' : strategyMeta?.updated_at ? `已保存 ${strategyMeta.updated_at}` : ''}
+                </span>
+              </div>
+              <div className="space-y-2 p-3">
+                <textarea
+                  value={strategyText}
+                  onChange={e => { setStrategyText(e.target.value); setStrategyDirty(true) }}
+                  rows={14}
+                  spellCheck={false}
+                  placeholder="写下你的投资目标、篮子配比、加减仓规则、观察仓规则、风控红线、执行纪律…每次 dsh 研判都会把这段文字带上，专家草案冲突时以它为准。"
+                  className="w-full resize-y rounded-btn border border-border bg-base p-2.5 font-mono text-[11.5px] leading-relaxed outline-none focus:border-accent/50"
+                />
+                <div className="flex items-center gap-2">
+                  <button onClick={() => void saveStrategy()} disabled={strategySaving || !strategyDirty} className="rounded-btn bg-accent px-3 py-1.5 text-xs font-medium text-white hover:bg-accent/90 disabled:opacity-50">{strategySaving ? '保存中…' : '保存策略'}</button>
+                  <button onClick={() => void loadStrategy()} disabled={strategySaving} className="rounded-btn border border-border px-3 py-1.5 text-xs text-muted hover:text-accent">重新载入</button>
+                  <span className="text-[11px] text-muted">保存到 data/fund_desk/strategy.md</span>
+                </div>
+                <div className="text-[11px] leading-relaxed text-muted">修改会让下一次 dsh 运行生效：事实包带 strategy、专家「调仓策略」按策略原文出草案、风控按策略红线复核。观察仓（watch=true）不参与六篮子目标偏离。</div>
+              </div>
+            </section>
+
+            <section className="rounded-card border border-border bg-surface">
               <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-2.5">
                 <h2 className="text-sm font-semibold">dsh 内核 · 投研专家会诊</h2>
                 {(() => {
@@ -668,7 +904,7 @@ export function FundDesk() {
               </div>
               <div className="space-y-2.5 p-3">
                 <div className="text-[11px] leading-relaxed text-muted">
-                  官方 DeepSeek Harness（headless profile + MCP）调度：每位专家是独立 MCP 工具，由 dsh 自行决定调用并汇总；只做研判与建议，不下单、不承诺收益。
+                  官方 DeepSeek Harness（headless profile + MCP）调度：每位专家是独立 MCP 工具，由 dsh 自行决定调用并汇总；事实包含上方「我的策略」，只做研判与建议，不下单、不承诺收益。
                 </div>
                 <div className="grid grid-cols-2 gap-1.5">
                   {(dshStatus?.experts || []).map(e => {
@@ -784,6 +1020,8 @@ export function FundDesk() {
               <div className="font-mono text-[11.5px]">POST http://127.0.0.1:3018/api/custom/fund-desk/advices</div>
               <div className="font-mono text-[11.5px]">GET http://127.0.0.1:3018/api/custom/fund-desk/dsh/status</div>
               <div className="font-mono text-[11.5px]">POST http://127.0.0.1:3018/api/custom/fund-desk/dsh/run</div>
+              <div className="font-mono text-[11.5px]">GET /api/custom/fund-desk/etf-map · GET /api/custom/fund-desk/kline?code=515180</div>
+              <div className="font-mono text-[11.5px]">GET /api/custom/fund-desk/strategy · POST /api/custom/fund-desk/strategy</div>
               <div className="mt-1 text-[11px] text-muted">dsh 内核 = 官方 @deepseek-ai/dsh CLI（headless）+ 专家 MCP server（backend/dsh_bridge/fund_experts.py）；无需手动配 profile，点上方按钮即可运行。</div>
             </section>
           </div>

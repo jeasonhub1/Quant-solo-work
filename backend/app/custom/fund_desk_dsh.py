@@ -168,6 +168,8 @@ def _task_prompt(question: str, date: str, fact_json: str, picked: list[dict]) -
         "硬性红线：只做分析研判与调仓建议，不下单、不执行资金操作、不承诺收益、不预测确定性涨跌；\n"
         "口径：持仓带 basket 篮子；profile 含现金 cash_amount、目标配比 N1（plan.targets）、规则 rules 与 exit_policy；\n"
         "baskets 是各篮子当前占比 vs 目标占比（含现金总资产口径，±10 个百分点只是参考均衡带，不是必须交易的指令）；\n"
+        "事实包 strategy 字段是用户亲手写的投资策略（目标、偏离处理、观察仓、风控红线、执行纪律），必须逐条遵守；专家草案与用户策略冲突时以用户策略为准，并在回答中指出；\n"
+        "holdings 中 watch=true 的是「观察仓」，只跟踪/小仓试水，不参与六篮子目标偏离，不要把它当作低配/超配去补仓或清仓；baskets 里「观察仓」一行无目标占比；\n"
         "站在用户利益上判断「今天到底值不值得动」：若偏离在参考带内、现金充裕、数据不足，或交易成本/赎回费/持有期约束不划算，\n"
         "或没有明显优势，就明确选「持有观望（不调仓）」并说明复核条件；只有偏离或机会足够大时才给具体动作，不要为了给建议而硬凑调仓。\n"
         "只用事实包里的数字，缺失写「数据缺失」；结尾必须写「以上仅供参考，不构成投资建议。」\n"
@@ -175,6 +177,7 @@ def _task_prompt(question: str, date: str, fact_json: str, picked: list[dict]) -
         "## 今日结论\n（一句话：持有观望（不调仓） / 小幅加仓 / 小幅减仓 / 结构调整 四选一，并说明「今天动/不动的核心理由」）\n"
         "## 市场环境\n## 持仓诊断\n## 操作建议\n（1-3 条或写「今天不调仓」；如给动作：写代码、名称、方向、幅度区间、依据、执行时点）\n"
         "## 触发复核条件\n"
+        "（若与【用户策略】中的红线/预算/观察仓规则有关，请点名对应条款）\n"
         f"【事实包 JSON（与基金工作台 export/daily 同源，date={date}）】\n{fact_json}\n"
         f"【用户问题】\n{question or '请基于以上事实给出今日调仓建议。'}"
     )
@@ -274,9 +277,12 @@ def _compact_facts(payload: dict) -> dict:
     """给 dsh 的事实包：去掉冗余键，保留分析必需字段。"""
     keep_idx = ("code", "name", "price", "pct", "change", "amount_wan")
     keep_hold = (
-        "code", "name", "category", "basket", "shares", "cost", "nav", "nav_date", "nav_pct", "est_pct",
+        "code", "name", "category", "basket", "watch", "shares", "cost", "nav", "nav_date", "nav_pct", "est_pct",
         "price", "price_date", "price_pct", "market_value", "pnl", "pnl_pct", "weight",
     )
+    strategy = payload.get("strategy") or ""
+    if isinstance(strategy, str) and len(strategy) > 8000:
+        strategy = strategy[:8000] + "\n\n（策略原文过长，已截断至 8000 字）"
     return {
         "date": payload.get("date"),
         "generated_at": payload.get("generated_at"),
@@ -286,6 +292,7 @@ def _compact_facts(payload: dict) -> dict:
         "summary": payload.get("summary") or {},
         "profile": payload.get("profile") or {},
         "baskets": payload.get("baskets") or [],
+        "strategy": strategy,
         "data_errors": payload.get("data_errors") or [],
         "recent_advices": payload.get("recent_advices") or [],
     }

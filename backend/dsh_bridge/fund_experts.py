@@ -121,6 +121,8 @@ def _holdings(facts: dict) -> list[dict]:
                 "code": h.get("code"),
                 "name": h.get("name") or h.get("code"),
                 "category": h.get("category"),
+                "basket": h.get("basket"),
+                "watch": bool(h.get("watch")),
                 "shares": _num(h.get("shares")),
                 "cost": _num(h.get("cost")),
                 "price": _num(h.get("price") if h.get("price") is not None else h.get("nav")),
@@ -204,7 +206,7 @@ def _diagnose_analysis(question: str, facts: dict) -> str:
     mv = [h for h in hs if h["market_value"] is not None and (h["shares"] or 0) > 0]
     lines = [f"【基金诊断 · {facts.get('date') or date.today().isoformat()}】"]
     lines.append(
-        f"- 组合概览：自选 {len(hs)} 只（有效持仓 {len(mv)} 只），总市值 {summary.get('total_market_value', '数据缺失')}，"
+        f"- 组合概览：自选 {len(hs)} 只（有效持仓 {len(mv)} 只，其中观察仓 {sum(1 for h in hs if h.get('watch'))} 只），总市值 {summary.get('total_market_value', '数据缺失')}，"
         f"总成本 {summary.get('total_cost', '数据缺失')}，浮动盈亏 {summary.get('total_pnl', '数据缺失')}"
         + (f"（{summary.get('total_pnl_pct'):+.2f}%）" if summary.get("total_pnl_pct") is not None else "")
     )
@@ -246,6 +248,15 @@ def _strategy_analysis(question: str, facts: dict) -> str:
     hs = _holdings(facts)
     summary = facts.get("summary") or {}
     lines = [f"【调仓策略 · {facts.get('date') or date.today().isoformat()}】"]
+    strategy_txt = facts.get("strategy")
+    if isinstance(strategy_txt, str) and strategy_txt.strip():
+        lines.append("- 用户策略（硬约束，与下列草案冲突时以用户策略为准）：")
+        lines.append(strategy_txt.strip()[:4000])
+    else:
+        lines.append("- 用户策略：事实包未提供 strategy 字段（数据缺失），按通用 N1 目标与通用红线处理。")
+    watch_hs = [h.get("name") or h.get("code") for h in hs if h.get("watch")]
+    if watch_hs:
+        lines.append("- 观察仓（不参与六篮子目标偏离与再平衡，只跟踪/小仓试水）：" + "、".join(str(x) for x in watch_hs))
     avg = sum(x["pct"] for x in idx) / len(idx) if idx else None
     lines.append("- 市场环境：" + (f"8 个指数平均 {avg:+.2f}%，" + ("偏强" if avg >= 0.5 else "偏弱" if avg <= -0.5 else "中性/震荡") if avg is not None else "数据缺失"))
     cash_pct = summary.get("cash_pct")
@@ -323,6 +334,8 @@ def _risk_analysis(question: str, facts: dict) -> str:
         extreme = [x for x in idx if abs(x["pct"]) >= 2]
         lines.append("- 指数异动：" + ("、".join(f"{x['name']} {x['pct']:+.2f}%" for x in extreme) if extreme else "8 大指数单日涨跌均未超 ±2%"))
     lines.append("- 复核结论：以上为规则化检查项，请内核结合策略原文逐条判「通过/存疑/驳回」。")
+    if isinstance(facts.get("strategy"), str) and facts.get("strategy").strip():
+        lines.append("- 用户策略已载入事实包 strategy 字段：请核对结论是否违反其中的目标配比、每日预算、观察仓与风控红线条款。")
     return "\n".join(lines)
 
 

@@ -237,6 +237,69 @@ def search_funds(keyword: str, limit: int = 15) -> list[dict]:
     return out
 
 
+_EXCHANGE_PREFIX = ("51", "52", "56", "58", "50", "15", "16", "18")
+
+
+def _is_exchange_traded(code: str) -> bool:
+    return bool(re.fullmatch(r"\d{6}", code)) and code.startswith(_EXCHANGE_PREFIX)
+
+
+def fetch_fund_detail(code: str) -> dict:
+    """东财基金详情：基金类型、跟踪指数代码/名称、业绩基准（用于场外→场内 ETF 映射）。"""
+    url = (
+        "https://fundmobapi.eastmoney.com/FundMNewApi/FundMNDetailInformation"
+        f"?FCODE={code}&deviceid=funddesk&plat=Android&product=EFund&version=1"
+    )
+    data = json.loads(_http_get(url, headers={"Referer": "https://fund.eastmoney.com/"}))
+    d = data.get("Datas") or {}
+    if isinstance(d, list):
+        d = d[0] if d else {}
+    return {
+        "ftype": d.get("FTYPE") or "",
+        "index_code": d.get("INDEXCODE") or "",
+        "index_name": d.get("INDEXNAME") or "",
+        "bench": d.get("BENCH") or "",
+    }
+
+
+def fetch_kline(code: str, days: int = 120, fqt: int = 1) -> dict:
+    """场内 ETF/LOF 日 K 线（东财 push2his，前复权）。字段：date/open/close/high/low/volume(手)/amount/pct。"""
+    code = code.strip()
+    if not re.fullmatch(r"\d{6}", code):
+        raise ValueError("场内代码必须是 6 位数字")
+    days = min(max(int(days), 10), 600)
+    secid = ("1." if code[0] in ("5", "6") else "0.") + code
+    url = (
+        "https://push2his.eastmoney.com/api/qt/stock/kline/get"
+        f"?secid={secid}&fields1=f1,f2,f3,f4,f5,f6"
+        "&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61"
+        f"&klt=101&fqt={int(fqt)}&beg=0&end=20500101&lmt={days}"
+    )
+    data = json.loads(_http_get(url, headers={"Referer": "https://quote.eastmoney.com/"}))
+    dd = data.get("data") or {}
+    rows = []
+    for s in dd.get("klines") or []:
+        p = s.split(",")
+        if len(p) < 9:
+            continue
+        rows.append(
+            {
+                "date": p[0],
+                "open": _to_float(p[1]),
+                "close": _to_float(p[2]),
+                "high": _to_float(p[3]),
+                "low": _to_float(p[4]),
+                "volume": _to_float(p[5]),
+                "amount": _to_float(p[6]),
+                "amplitude": _to_float(p[7]),
+                "pct": _to_float(p[8]),
+                "change": _to_float(p[9]) if len(p) > 9 else None,
+                "turnover": _to_float(p[10]) if len(p) > 10 else None,
+            }
+        )
+    return {"code": dd.get("code") or code, "name": dd.get("name") or "", "klines": rows, "src": "eastmoney"}
+
+
 def _exchange_symbol(code: str) -> str | None:
     if not re.fullmatch(r"\d{6}", code):
         return None
@@ -274,10 +337,17 @@ def _basket_allocation(funds_out: list[dict], total_mv: float) -> tuple[list[dic
     alloc: dict[str, float] = {}
     for f in funds_out:
         mv = f.get("market_value") or 0.0
+        if f.get("watch"):
+            # 观察仓单列，不参与六篮子目标偏离
+            alloc["观察仓"] = alloc.get("观察仓", 0.0) + mv
+            continue
         g = group_map.get(f.get("basket") or "", f.get("basket") or "未分篮子")
         alloc[g] = alloc.get(g, 0.0) + mv
     rows = []
-    for g in list(targets.keys()) + [k for k in alloc if k not in targets]:
+    groups = list(targets.keys()) + [k for k in alloc if k not in targets]
+    if "观察仓" in alloc and "观察仓" not in groups:
+        groups.append("观察仓")
+    for g in groups:
         amt = round(alloc.get(g, 0.0), 2)
         actual_pct = round(amt / total_assets * 100, 2) if total_assets else None
         tgt = _to_float(targets.get(g))
@@ -288,8 +358,11 @@ def _basket_allocation(funds_out: list[dict], total_mv: float) -> tuple[list[dic
                 "actual_pct": actual_pct,
                 "target_pct": tgt,
                 "diff_pt": round(actual_pct - tgt, 2) if (actual_pct is not None and tgt is not None) else None,
+                "is_watch": g == "观察仓",
             }
         )
+    watch_funds = [f for f in funds_out if f.get("watch")]
+    watch_mv = round(sum((f.get("market_value") or 0.0) for f in watch_funds), 2)
     ep = dict(prof.get("exit_policy") or {})
     if ep.get("deadline") and str(ep["deadline"]) < _today():
         ep["expired"] = True
@@ -304,6 +377,8 @@ def _basket_allocation(funds_out: list[dict], total_mv: float) -> tuple[list[dic
         "plan": plan,
         "rules": prof.get("rules") or {},
         "exit_policy": ep,
+        "watch_count": len(watch_funds),
+        "watch_market_value": watch_mv,
     }
     return rows, info
 
@@ -333,6 +408,235 @@ def _nav_history(code: str) -> list[dict]:
         return json.loads(p.read_text(encoding="utf-8"))
     except Exception:
         return []
+
+
+def _quote_etf(code: str) -> dict | None:
+    """校验场内代码是否可交易并取名称：返回 {code, name, price, pct} 或 None。"""
+    if not _is_exchange_traded(code):
+        return None
+    sym = _exchange_symbol(code)
+    if not sym:
+        return None
+    q = fetch_quotes([sym]).get(sym)
+    if not q or not q.get("name"):
+        return None
+    return {"code": code, "name": q["name"], "price": q.get("price"), "pct": q.get("pct")}
+
+
+def _etf_universe(force: bool = False) -> list[dict]:
+    """全部场内 ETF/LOF 名录（东财行情列表，每周缓存一次），用于按名称+跟踪指数找对应场内基金。"""
+    cache = _read("etf_universe.json", {})
+    today = _now().strftime("%Y-%m-%d")
+    items = cache.get("items") or []
+    if not force and items and cache.get("date"):
+        try:
+            if (_now() - datetime.strptime(cache["date"], "%Y-%m-%d")).days < 7:
+                return items
+        except Exception:
+            pass
+    rows = []
+    for attempt in range(3):
+        try:
+            txt = _http_get("https://fund.eastmoney.com/js/fundcode_search.js", headers={"Referer": "https://fund.eastmoney.com/"})
+            m = re.search(r"\[.*\]", txt, re.S)
+            arr = json.loads(m.group(0))
+            rows = [
+                {"code": x[0], "name": x[2]}
+                for x in arr
+                if len(x) >= 3 and re.fullmatch(r"\d{6}", x[0]) and "ETF" in (x[2] or "") and "联接" not in x[2] and x[0].startswith(_EXCHANGE_PREFIX)
+            ]
+            break
+        except Exception:
+            time.sleep(0.8 + attempt)
+    if rows:
+        _write("etf_universe.json", {"date": today, "items": rows})
+    return rows or items
+
+
+def _lcs_len(a: str, b: str) -> int:
+    """最长公共子串长度（用于「指数名 ↔ ETF 名」相似度）。"""
+    best = 0
+    prev = [0] * (len(b) + 1)
+    for ca in a:
+        cur = [0] * (len(b) + 1)
+        for j, cb in enumerate(b, 1):
+            if ca == cb:
+                cur[j] = prev[j - 1] + 1
+                best = max(best, cur[j])
+        prev = cur
+    return best
+
+
+def _auto_etf_for(fund: dict) -> dict | None:
+    """场外基金 → 对应场内 ETF 的自动匹配。
+
+    1) 东财基金详情拿跟踪指数 INDEXCODE/INDEXNAME；
+    2) 在全部场内 ETF 名录里按「指数名 ↔ ETF名」相似度 + 同公司优先排序；
+    3) 逐个核对候选 ETF 的 INDEXCODE 与场外基金一致才采用；
+    债券/偏债/主动 QDII 等无跟踪指数或没有同指数 ETF 的返回 None（可在页面上手动指定）。
+    """
+    code = fund["code"]
+    if _is_exchange_traded(code):
+        return {"etf_code": code, "etf_name": fund.get("name") or code}
+    name = fund.get("name") or ""
+    try:
+        detail = fetch_fund_detail(code)
+    except Exception:
+        detail = {}
+    idx_code = (detail.get("index_code") or "").strip()
+    idx_name = (detail.get("index_name") or "").strip()
+    if not idx_code or idx_code == "--" or not idx_name or idx_name == "--":
+        return None
+    base = re.sub(r"(指数|全收益|净价|总值|收益率|人民币|美元)+$", "", idx_name)
+    base = re.sub(r"^(中证|国证|上证|深证|创业板|科创板)", "", base)
+    variants = {base}
+    for w in ("主题", "材料", "市值加权", "加权", "精选", "优选"):
+        variants.add(base.replace(w, ""))
+    variants = {v for v in variants if len(v) >= 2}
+    try:
+        universe = _etf_universe()
+    except Exception:
+        universe = []
+    scored = []
+    for etf in universe:
+        en = etf["name"]
+        if _lcs_len(idx_name, en) < 2 and not any(v in en for v in variants):
+            continue
+        sim = max([_lcs_len(v, en) for v in variants] or [0])
+        if sim < 2:
+            continue
+        same_co = any(tok and tok in en for tok in (name[:2], name[:3], name[:4]))
+        scored.append((sim * 10 + (6 if same_co else 0), same_co, etf))
+    scored.sort(key=lambda x: (-x[0], 0 if x[1] else 1, x[2]["code"]))
+    for _, same_co, etf in scored[:10]:
+        try:
+            d2 = fetch_fund_detail(etf["code"])
+        except Exception:
+            continue
+        if (d2.get("index_code") or "").strip() != idx_code:
+            continue
+        return {
+            "etf_code": etf["code"],
+            "etf_name": etf["name"],
+            "tracked_index": idx_name,
+            "tracked_index_code": idx_code,
+            "note": "" if same_co else "同指数的其它公司 ETF（场内参考）",
+        }
+    return None
+
+
+def _etf_map_all(refresh: bool = False) -> list[dict]:
+    """每只自选基金对应的场内参考 ETF（手动 > 自动缓存 > 现算）。"""
+    with LOCK:
+        cache: dict = _read("etf_map.json", {})
+    changed = False
+    out = []
+    for f in _funds():
+        code = f["code"]
+        cur = cache.get(code)
+        if refresh and cur and cur.get("source") != "manual":
+            cur = None
+        if cur is None:
+            auto = None
+            try:
+                auto = _auto_etf_for(f)
+            except Exception:
+                auto = None
+            cur = {
+                "etf_code": (auto or {}).get("etf_code") or "",
+                "etf_name": (auto or {}).get("etf_name") or "",
+                "tracked_index": (auto or {}).get("tracked_index") or "",
+                "source": "auto" if auto else "none",
+                "note": (auto or {}).get("note") or "",
+                "updated_at": _now_str(),
+            }
+            cache[code] = cur
+            changed = True
+        out.append({"fund_code": code, "fund_name": f.get("name") or code, **cur})
+    if changed:
+        with LOCK:
+            _write("etf_map.json", cache)
+    return out
+
+
+def _set_etf_map(fund_code: str, etf_code: str, note: str = "") -> dict:
+    funds = {f["code"]: f for f in _funds()}
+    if fund_code not in funds:
+        raise ValueError("该基金不在自选中")
+    etf_code = (etf_code or "").strip()
+    if not etf_code:
+        with LOCK:
+            cache: dict = _read("etf_map.json", {})
+            cache.pop(fund_code, None)
+            _write("etf_map.json", cache)
+        return {"fund_code": fund_code, "etf_code": "", "source": "auto", "note": ""}
+    q = _quote_etf(etf_code)
+    if not q:
+        raise ValueError("场内代码无效或取不到行情（需为 6 位 ETF/LOF 代码，如 515180）")
+    rec = {"fund_code": fund_code, "etf_code": etf_code, "etf_name": q["name"], "source": "manual", "note": note.strip(), "updated_at": _now_str()}
+    with LOCK:
+        cache = _read("etf_map.json", {})
+        cache[fund_code] = {"etf_code": etf_code, "etf_name": q["name"], "tracked_index": "", "source": "manual", "note": note.strip(), "updated_at": rec["updated_at"]}
+        _write("etf_map.json", cache)
+    return rec
+
+
+def _default_strategy() -> str:
+    prof = _profile()
+    plan = prof.get("plan") or {}
+    targets = plan.get("targets") or {}
+    rules = prof.get("rules") or {}
+    tgt_lines = "\n".join(f"- {k} {v}%" for k, v in targets.items()) or "- （账本未提供目标配比）"
+    annual = rules.get("annual_target_pct")
+    budget = rules.get("daily_budget")
+    redline = rules.get("redline_drawdown")
+    return (
+        "# 我的基金投资策略（FundDesk）\n\n"
+        "> 依据账本 profile 生成的初稿，可直接编辑后保存；dsh 内核与四位专家每次研判都会带上本文，冲突时以本文为准。\n\n"
+        "## 一、目标与总原则\n"
+        "- 账户定位：长期定投 + 多篮子配置，追求稳健增值，不追涨杀跌，不做短线博弈。\n"
+        f"- 年度参考目标：{annual}%（不是收益承诺，只用来衡量节奏）。\n"
+        f"- 单日买入总预算：不超过 ¥{budget}（场外基金 15:00 前提交算当日净值，之后顺延到下一交易日）。\n"
+        "- 每次决策只依据事实包里的数据；数据缺失就写「数据缺失」，不凭感觉补数字。\n\n"
+        f"## 二、篮子目标配比（方案 {plan.get('name') or 'N1'}，含现金总资产口径）\n"
+        f"{tgt_lines}\n\n"
+        "## 三、偏离怎么处理\n"
+        "- 相对目标在 ±10 个百分点以内：默认不动；|偏离| ≤ 3pt 视为均衡。\n"
+        "- 超过 ±10pt 时先问三件事：现金够不够、有没有持有期/赎回费约束、数据是否齐全；不为了对齐数字而硬凑交易。\n"
+        "- 低配优先用现金分批补；不卖高配去追低配，除非高配明显过热或触发风控红线。\n"
+        "- 结论允许「持有观望（不调仓）」；不需要每天都有动作。\n\n"
+        "## 四、观察仓\n"
+        "- 标为「观察仓」的基金是小仓位试水或只跟踪用，不参与六篮子目标偏离的计算与再平衡。\n"
+        "- 先观察、逻辑验证后再转入正式篮子；观察仓单只不超过总资产的 2%。\n\n"
+        "## 五、风控红线\n"
+        "- 单只基金占比超过 40%：必须提示减仓或说明为什么保留。\n"
+        f"- 账户从高点回撤达到 {redline}%：停止加仓，全面复核。\n"
+        "- 不推荐自选（含观察仓）之外的新基金；想买新东西先放观察仓观察。\n\n"
+        "## 六、执行纪律\n"
+        "- 调仓动作写清：代码、名称、方向、幅度区间、依据、执行时点。\n"
+        "- 每次回答结尾注明：以上仅供参考，不构成投资建议。\n"
+    )
+
+
+def get_strategy() -> dict:
+    p = _root() / "strategy.md"
+    if p.exists():
+        try:
+            txt = p.read_text(encoding="utf-8")
+            ts = datetime.fromtimestamp(p.stat().st_mtime).strftime("%Y-%m-%d %H:%M:%S")
+            return {"content": txt, "updated_at": ts, "is_default": False}
+        except Exception:
+            pass
+    return {"content": _default_strategy(), "updated_at": None, "is_default": True}
+
+
+def save_strategy(content: str) -> dict:
+    content = (content or "").strip()
+    if not content:
+        raise ValueError("策略内容不能为空")
+    p = _root() / "strategy.md"
+    p.write_text(content + "\n", encoding="utf-8")
+    return get_strategy()
 
 
 def enrich_funds() -> dict:
@@ -380,6 +684,7 @@ def enrich_funds() -> dict:
         out.append(
             {
                 **f,
+                "watch": bool(f.get("watch")),
                 "name": name,
                 "nav": nav,
                 "nav_date": nav_date,
@@ -407,6 +712,7 @@ def enrich_funds() -> dict:
         "profile": profile,
         "summary": {
             "count": len(out),
+            "watch_count": profile.get("watch_count", 0),
             "total_market_value": total_mv,
             "total_cost": total_cost,
             "total_pnl": total_pnl,
@@ -445,7 +751,7 @@ def build_snapshot() -> dict:
             for i in [{"code": x["code"], "name": x["name"], "close": x["price"], "pct": x["pct"], "change": x["change"], "open": x["open"], "high": x["high"], "low": x["low"], "amount_wan": x["amount_wan"]} for x in iq]
         ],
         "funds": [
-            {k: x.get(k) for k in ("code", "name", "category", "shares", "cost", "nav", "nav_date", "nav_pct", "est_pct", "price", "price_date", "price_pct", "price_src", "market_value", "pnl", "pnl_pct", "weight")}
+            {k: x.get(k) for k in ("code", "name", "category", "basket", "watch", "shares", "cost", "nav", "nav_date", "nav_pct", "est_pct", "price", "price_date", "price_pct", "price_src", "market_value", "pnl", "pnl_pct", "weight")}
             for x in enriched["funds"]
         ],
         "summary": enriched["summary"],
@@ -480,6 +786,8 @@ def export_daily() -> dict:
         "summary": enriched["summary"],
         "profile": {**enriched["profile"], "readonly_hint": "现金、目标配比 N1、规则来自 market-app 账本，只读；调仓建议按此口径给出"},
         "baskets": enriched["baskets"],
+        "strategy": get_strategy()["content"],
+        "strategy_updated_at": get_strategy()["updated_at"],
         "data_errors": enriched["errors"],
         "snapshots": [{"date": d, "created_at": snaps[d].get("created_at"), "summary": snaps[d].get("summary")} for d in days[-5:]],
         "recent_advices": [{k: a.get(k) for k in ("id", "date", "agent", "role", "title", "created_at")} for a in sorted(advices, key=lambda x: -x["id"])[:12]],
@@ -538,15 +846,19 @@ def setup(registrar: BackendExtensionRegistrar) -> None:
             except Exception:
                 name = ""
         note = (body.get("note") or "").strip()
+        watch = bool(body.get("watch"))
+        basket = (body.get("basket") or "").strip()
         ts = _now_str()
         with LOCK:
             items = _funds()
             cur = next((f for f in items if f["code"] == code), None)
             if cur:
-                cur.update({"name": name or cur.get("name", ""), "category": category, "shares": shares, "cost": cost, "note": note, "updated_at": ts})
+                cur.update({"name": name or cur.get("name", ""), "category": category, "shares": shares, "cost": cost, "watch": watch, "note": note, "updated_at": ts})
+                if basket:
+                    cur["basket"] = basket
                 action = "updated"
             else:
-                items.append({"code": code, "name": name or code, "category": category, "shares": shares, "cost": cost, "note": note, "created_at": ts, "updated_at": ts})
+                items.append({"code": code, "name": name or code, "category": category, "shares": shares, "cost": cost, "watch": watch, "note": note, "created_at": ts, "updated_at": ts})
                 action = "created"
             _write("funds.json", items)
         return JSONResponse({"ok": True, "action": action, "code": code, "name": name})
@@ -632,6 +944,43 @@ def setup(registrar: BackendExtensionRegistrar) -> None:
     @router.get("/export/daily")
     def export_daily_api() -> dict:
         return {"ok": True, **export_daily()}
+
+    # ---------- 我的策略（用户可编辑，注入 dsh 事实包）
+    @router.get("/strategy")
+    def strategy_get() -> dict:
+        return {"ok": True, **get_strategy()}
+
+    @router.post("/strategy")
+    async def strategy_save(request: Request) -> JSONResponse:
+        body = await request.json()
+        try:
+            return JSONResponse({"ok": True, **save_strategy(body.get("content") or "")})
+        except ValueError as e:
+            return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+
+    # ---------- 场外基金 → 场内参考 ETF 映射与 K 线
+    @router.get("/etf-map")
+    def etf_map(refresh: int = Query(0)) -> dict:
+        return {"ok": True, "items": _etf_map_all(bool(refresh))}
+
+    @router.post("/etf-map")
+    async def etf_map_save(request: Request) -> JSONResponse:
+        body = await request.json()
+        try:
+            rec = _set_etf_map(str(body.get("fund_code") or "").strip(), str(body.get("etf_code") or ""), str(body.get("note") or ""))
+            return JSONResponse({"ok": True, **rec})
+        except ValueError as e:
+            return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+
+    @router.get("/kline")
+    def kline(code: str = Query(""), days: int = Query(120), fqt: int = Query(1)) -> JSONResponse:
+        try:
+            data = fetch_kline(code, days, fqt)
+        except Exception as e:
+            return JSONResponse({"ok": False, "error": f"K线获取失败: {e}"}, status_code=502)
+        if not data["klines"]:
+            return JSONResponse({"ok": False, "error": "没有取到K线（代码可能不是场内 ETF/LOF）"}, status_code=404)
+        return JSONResponse({"ok": True, **data})
 
     registrar.include_router(router)
 

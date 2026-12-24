@@ -176,9 +176,14 @@ def _task_prompt(question: str, date: str, fact_json: str, picked: list[dict]) -
         "站在用户利益上判断「今天到底值不值得动」：若偏离在参考带内、现金充裕、数据不足，或交易成本/赎回费/持有期约束不划算，\n"
         "或没有明显优势，就明确选「持有观望（不调仓）」并说明复核条件；只有偏离或机会足够大时才给具体动作，不要为了给建议而硬凑调仓。\n"
         "只用事实包里的数字，缺失写「数据缺失」；结尾必须写「以上仅供参考，不构成投资建议。」\n"
+        "【约束预检（必须先做，再做结论）】动手给任何动作前，逐条对照用户策略原文与 profile.rules / profile.exit_policy（后者已过期为历史记录，不再作为当日纪律）：\n"
+        "  1) 单只基金/单篮子上限；2) 观察仓（watch=true）不参与六篮子偏离、不加不减；3) 现金下限；4) 持有期/赎回费/7天内惩罚性赎回费等交易成本；5) 当日盈亏与盘中估算（标 estimated）仅供参考，不据此追涨杀跌。\n"
+        "  每条写成「通过 / 触发（写明具体数字）/ 策略未写」；任何一条触发红线时，当日结论必须是「持有观望（不调仓）」或仅给不触碰红线的调整。\n"
+        "事实包新增：market_daily 为当日市场快照（指数、两市成交额、涨跌家数、情绪温度；可能为 null）；portfolio_change 为相对上一快照日的市值/浮动盈亏变化；holdings 含 day_pnl（当日盈亏，estimated=true 为估算）；recent_advices 仅标题。\n"
         "最终回答用 Markdown，结构：\n"
         "## 今日结论\n（一句话：持有观望（不调仓） / 小幅加仓 / 小幅减仓 / 结构调整 四选一，并说明「今天动/不动的核心理由」）\n"
-        "## 市场环境\n## 持仓诊断\n## 技术面（场内参考ETF的K线读数：趋势/动能/量能/关键支撑压力位，按基金分条；无场内映射的略过）\n## 操作建议\n（1-3 条或写「今天不调仓」；如给动作：写代码、名称、方向、幅度区间、依据、执行时点）\n"
+        "## 约束预检\n（逐条：单只/篮子上限、观察仓、现金下限、持有期与费用 → 通过 / 触发 / 策略未写；要点名策略或 rules 里的具体条款与数字）\n"
+        "## 市场环境\n## 持仓诊断\n## 技术面（场内参考ETF的K线读数：趋势/动能/量能/关键支撑压力位，按基金分条；无场内映射的略过）\n## 专家意见摘要\n（按实际调用的专家分条：市场研判 / 技术分析 / 基金诊断 / 调仓策略 / 风控复核，各写 1-2 句结论；未调用的写「未调用」）\n## 操作建议\n（1-3 条或写「今天不调仓」；如给动作：写代码、名称、方向、幅度区间、依据、执行时点；每条单独一行，格式「- 动作｜代码 名称｜幅度｜依据」）\n"
         "## 触发复核条件\n"
         "（若与【用户策略】中的红线/预算/观察仓规则有关，请点名对应条款）\n"
         f"【事实包 JSON（与基金工作台 export/daily 同源，date={date}）】\n{fact_json}\n"
@@ -282,6 +287,7 @@ def _compact_facts(payload: dict) -> dict:
     keep_hold = (
         "code", "name", "category", "basket", "watch", "shares", "cost", "nav", "nav_date", "nav_pct", "est_pct",
         "price", "price_date", "price_pct", "market_value", "pnl", "pnl_pct", "weight",
+        "day_pnl", "day_pnl_pct", "day_pnl_date", "day_pnl_src", "day_pnl_estimated",
     )
     strategy = payload.get("strategy") or ""
     if isinstance(strategy, str) and len(strategy) > 8000:
@@ -291,6 +297,8 @@ def _compact_facts(payload: dict) -> dict:
         "generated_at": payload.get("generated_at"),
         "indices": [{k: x.get(k) for k in keep_idx} for x in payload.get("indices") or []],
         "recent_index_closes": payload.get("recent_index_closes") or {},
+        "market_daily": payload.get("market_daily"),
+        "portfolio_change": payload.get("portfolio_change") or {},
         "holdings": [{k: x.get(k) for k in keep_hold} for x in payload.get("holdings") or []],
         "summary": payload.get("summary") or {},
         "profile": payload.get("profile") or {},
@@ -450,6 +458,15 @@ _JOBS_LOCK = threading.Lock()
 _JOBS_KEEP = 20
 
 
+def _extract_action(text: str) -> str:
+    """从最终文本「今日结论」里提取四选一动作标签，便于建议列表筛选。"""
+    head = (text or "")[:600]
+    for kw in ("结构调整", "小幅加仓", "小幅减仓", "持有观望"):
+        if kw in head:
+            return kw
+    return ""
+
+
 def _persist_run(rec: dict, save_advice: bool) -> int | None:
     """把一次运行结果写入 advices.json（可选）与 dsh_runs.json，返回 advice_id。"""
     advice_id = None
@@ -458,6 +475,20 @@ def _persist_run(rec: dict, save_advice: bool) -> int | None:
         lines = [ln.strip() for ln in rec["final"].splitlines() if ln.strip()]
         title = next((ln.replace("**", "") for ln in lines if not ln.startswith("#")), "dsh 综合研判")
         title = title[:80] or "dsh 综合研判"
+        outputs: list[dict] = []
+        for tc in rec.get("tool_calls") or []:
+            if tc.get("kind") != "result":
+                continue
+            nm = str(tc.get("name") or "")
+            label = _tool_label(nm)
+            txt = str(tc.get("text") or "").strip()
+            if not txt:
+                continue
+            if outputs and outputs[-1]["name"] == label:
+                outputs[-1]["text"] = (outputs[-1]["text"] + "\n" + txt)[:2500]
+            else:
+                outputs.append({"name": label, "text": txt[:2500]})
+        rec["expert_outputs"] = outputs
         with _LOCK:
             items = _read("advices.json", [])
             new_id = max([a.get("id", 0) for a in items], default=0) + 1
@@ -469,6 +500,9 @@ def _persist_run(rec: dict, save_advice: bool) -> int | None:
                     "role": "综合研判",
                     "title": title,
                     "content": rec["final"],
+                    "action": _extract_action(rec["final"]),
+                    "status": "pending",
+                    "expert_outputs": outputs,
                     "created_at": _now(),
                 }
             )
@@ -518,6 +552,7 @@ def _bg_run(job_id: str, question: str, exp_ids: list[str], save_advice: bool, d
                 "error": rec["error"],
                 "session_id": rec["session_id"],
                 "tool_calls": rec["tool_calls"],
+                "expert_outputs": rec.get("expert_outputs") or [],
                 "usage": rec["usage"],
                 "duration_s": rec["duration_s"],
                 "advice_id": advice_id,

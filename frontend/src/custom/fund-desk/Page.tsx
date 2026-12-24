@@ -43,6 +43,8 @@ interface Profile {
 }
 interface Advice {
   id: number; date: string; agent: string; role: string; title: string; content: string; created_at: string
+  action?: string; status?: string; status_at?: string; expert?: string; target_fund?: string; amount_pct?: number | null
+  expert_outputs?: { name: string; text: string }[]
 }
 interface SnapItem { date: string; created_at: string; summary?: Summary; index_count: number }
 interface NavPoint { date: string; nav: number; pct?: number | null }
@@ -57,6 +59,7 @@ interface DshRun {
   id?: string; created_at?: string; date?: string; question?: string; experts?: string[]
   status?: string; final?: string; error?: string; session_id?: string
   tool_calls?: { name: string; kind: string; args?: string; text?: string }[]
+  expert_outputs?: { name: string; text: string }[]
   usage?: Record<string, number> | null; duration_s?: number; advice_id?: number | null
 }
 interface DshStatus {
@@ -296,6 +299,10 @@ export function FundDesk() {
 
   const [advices, setAdvices] = useState<Advice[]>([])
   const [advDate, setAdvDate] = useState('')
+  const [advFilter, setAdvFilter] = useState<'all' | 'pending' | 'adopted' | 'ignored' | 'executed'>('all')
+  const [rebRows, setRebRows] = useState<{ code: string; amount: string }[]>([{ code: '', amount: '' }])
+  const [rebResult, setRebResult] = useState<any>(null)
+  const [rebBusy, setRebBusy] = useState(false)
 
   // dsh 内核
   const [dshStatus, setDshStatus] = useState<DshStatus | null>(null)
@@ -537,6 +544,27 @@ export function FundDesk() {
     if (!window.confirm('删除这条建议？')) return
     try { await req('/advices/delete', { method: 'POST', body: JSON.stringify({ id: a.id }) }); await loadAdvices(); toast('已删除') }
     catch (e: any) { toast(`删除失败：${e.message}`) }
+  }
+
+  const setAdviceStatus = async (a: Advice, status: 'pending' | 'adopted' | 'ignored' | 'executed') => {
+    try {
+      await req('/advices/status', { method: 'POST', body: JSON.stringify({ id: a.id, status }) })
+      const label = { pending: '待定', adopted: '已采纳', ignored: '已忽略', executed: '已执行(手工)' }[status]
+      toast(`建议 #${a.id} 已标记为「${label}」`)
+      await loadAdvices()
+    } catch (e: any) { toast(`标记失败：${e.message}`) }
+  }
+
+  const runRebalancePreview = async () => {
+    const changes = rebRows
+      .filter(r => r.code && Number(r.amount) !== 0 && !Number.isNaN(Number(r.amount)))
+      .map(r => ({ code: r.code, delta_amount: Number(r.amount) }))
+    if (changes.length === 0) { toast('请选择基金并填写金额（正数=买入，负数=卖出，单位元）'); return }
+    setRebBusy(true); setRebResult(null)
+    try {
+      const j = await req<any>('/rebalance/preview', { method: 'POST', body: JSON.stringify({ changes }) })
+      setRebResult(j)
+    } catch (e: any) { toast(`测算失败：${e.message}`) } finally { setRebBusy(false) }
   }
 
   const runDsh = async () => {
@@ -1006,6 +1034,19 @@ export function FundDesk() {
                         ))}
                       </div>
                     )}
+                    {(dshResult.expert_outputs?.length ?? 0) > 0 && (
+                      <details className="mb-2 rounded-btn border border-border bg-surface/50 px-2 py-1 text-[11px]">
+                        <summary className="cursor-pointer text-muted">五位专家分项输出（{dshResult.expert_outputs!.length} 位，点击展开）</summary>
+                        <div className="mt-1.5 space-y-2">
+                          {dshResult.expert_outputs!.map((o, i) => (
+                            <div key={i} className="rounded-btn border border-border/60 bg-base/40 p-2">
+                              <div className="mb-0.5 font-semibold text-foreground">{o.name}</div>
+                              <div className="whitespace-pre-wrap text-secondary">{o.text}</div>
+                            </div>
+                          ))}
+                        </div>
+                      </details>
+                    )}
                     {dshResult.final && <MdLite text={dshResult.final} />}
                     {dshResult.advice_id != null && <div className="mt-2 text-[10.5px] text-muted">已同步写入下方「今日调仓建议」#{dshResult.advice_id}</div>}
                   </div>
@@ -1019,24 +1060,111 @@ export function FundDesk() {
                 <h2 className="text-sm font-semibold">今日调仓建议</h2>
                 <div className="flex items-center gap-1.5">
                   <input type="date" value={advDate} onChange={e => setAdvDate(e.target.value)} className="rounded-btn border border-border bg-base px-2 py-1 text-[11px]" />
-                  <button onClick={() => setAdvDate('')} className="rounded-btn border border-border px-2 py-1 text-[11px] text-muted hover:text-accent">全部</button>
+                  <button onClick={() => setAdvDate('')} className="rounded-btn border border-border px-2 py-1 text-[11px] text-muted hover:text-accent">全部日期</button>
                 </div>
+              </div>
+              <div className="flex flex-wrap items-center gap-1 border-b border-border px-3 py-2">
+                {([['all', '全部'], ['pending', '待定'], ['adopted', '已采纳'], ['ignored', '已忽略'], ['executed', '已执行']] as const).map(([k, label]) => (
+                  <button key={k} onClick={() => setAdvFilter(k)} className={cn('rounded-full border px-2 py-0.5 text-[10.5px]', advFilter === k ? 'border-accent/60 bg-accent/10 text-accent' : 'border-border text-muted hover:border-accent/30')}>
+                    {label}{k !== 'all' ? ` ${advices.filter(a => (a.status || 'pending') === k).length}` : ` ${advices.length}`}
+                  </button>
+                ))}
               </div>
               <div className="max-h-[520px] space-y-2 overflow-auto p-3">
                 {advices.length === 0 && <div className="py-8 text-center text-xs text-muted">暂无建议。dsh 里的投研 Agent 会把结论写到这里，或在下方手动记录。</div>}
-                {advices.map(a => (
-                  <div key={a.id} className="rounded-btn border border-border bg-base/40 p-3">
-                    <div className="mb-1 flex flex-wrap items-center gap-1.5">
-                      <span className="text-xs font-semibold">{a.agent || '未命名 Agent'}</span>
-                      {a.role && <span className={cn('rounded-full px-2 py-0.5 text-[10.5px]', ROLE_COLOR[a.role] || 'bg-accent/15 text-accent')}>{a.role}</span>}
-                      <span className="text-[11px] text-muted">{a.date}</span>
-                      <span className="ml-auto text-[10.5px] text-muted">{a.created_at}</span>
-                      <button onClick={() => void delAdvice(a)} className="rounded-btn border border-border px-1.5 py-0.5 text-[10.5px] text-muted hover:text-bear">删除</button>
+                {advices.length > 0 && advices.filter(a => advFilter === 'all' || (a.status || 'pending') === advFilter).length === 0 && <div className="py-6 text-center text-xs text-muted">该状态下暂无建议</div>}
+                {advices.filter(a => advFilter === 'all' || (a.status || 'pending') === advFilter).map(a => {
+                  const st = a.status || 'pending'
+                  const stCls = st === 'adopted' ? 'bg-sky-500/15 text-sky-400' : st === 'executed' ? 'bg-emerald-500/15 text-emerald-500' : st === 'ignored' ? 'bg-elevated text-muted' : 'bg-amber-500/15 text-amber-500'
+                  const stLabel = st === 'adopted' ? '已采纳' : st === 'executed' ? '已执行(手工)' : st === 'ignored' ? '已忽略' : '待定'
+                  return (
+                    <div key={a.id} className={cn('rounded-btn border border-border bg-base/40 p-3', st === 'ignored' && 'opacity-60')}>
+                      <div className="mb-1 flex flex-wrap items-center gap-1.5">
+                        <span className="text-xs font-semibold">{a.agent || '未命名 Agent'}</span>
+                        {a.role && <span className={cn('rounded-full px-2 py-0.5 text-[10.5px]', ROLE_COLOR[a.role] || 'bg-accent/15 text-accent')}>{a.role}</span>}
+                        {a.action && <span className="rounded-full bg-accent/15 px-2 py-0.5 text-[10.5px] text-accent">{a.action}</span>}
+                        <span className={cn('rounded-full px-2 py-0.5 text-[10.5px]', stCls)}>{stLabel}</span>
+                        <span className="text-[11px] text-muted">{a.date}</span>
+                        <span className="ml-auto text-[10.5px] text-muted">{a.created_at}</span>
+                        <button onClick={() => void delAdvice(a)} className="rounded-btn border border-border px-1.5 py-0.5 text-[10.5px] text-muted hover:text-bear">删除</button>
+                      </div>
+                      {a.title && <div className="mb-1 text-[13px] font-semibold text-foreground">{a.title}</div>}
+                      {(a.expert_outputs?.length ?? 0) > 0 && (
+                        <details className="mb-2 rounded-btn border border-border/70 bg-surface/60 px-2 py-1 text-[11px]">
+                          <summary className="cursor-pointer text-muted">专家分项输出（{a.expert_outputs!.length} 位）</summary>
+                          <div className="mt-1 space-y-1.5">
+                            {a.expert_outputs!.map((o, i) => (
+                              <div key={i}><div className="font-semibold text-foreground">{o.name}</div><div className="whitespace-pre-wrap text-secondary">{o.text}</div></div>
+                            ))}
+                          </div>
+                        </details>
+                      )}
+                      <MdLite text={a.content} />
+                      <div className="mt-2 flex flex-wrap items-center gap-1 border-t border-border/60 pt-1.5 text-[10.5px]">
+                        <span className="text-muted">标记：</span>
+                        {([['adopted', '采纳'], ['executed', '已执行(手工)'], ['ignored', '忽略'], ['pending', '恢复待定']] as const).map(([k, label]) => (
+                          <button key={k} disabled={st === k} onClick={() => void setAdviceStatus(a, k)} className={cn('rounded-btn border px-1.5 py-0.5', st === k ? 'border-accent/50 text-accent opacity-60' : 'border-border text-muted hover:text-accent')}>{label}</button>
+                        ))}
+                        {a.status_at && <span className="ml-auto text-muted">更新于 {a.status_at}</span>}
+                      </div>
                     </div>
-                    {a.title && <div className="mb-1 text-[13px] font-semibold text-foreground">{a.title}</div>}
-                    <MdLite text={a.content} />
+                  )
+                })}
+              </div>
+            </section>
+
+            <section className="rounded-card border border-border bg-surface">
+              <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-2.5">
+                <h2 className="text-sm font-semibold">调仓假设测算 <span className="ml-1 text-[11px] font-normal text-muted">（只测算，不改真实持仓）</span></h2>
+                <span className="text-[11px] text-muted">正数=买入 / 负数=卖出（元）</span>
+              </div>
+              <div className="space-y-2 p-3">
+                {rebRows.map((r, i) => (
+                  <div key={i} className="grid grid-cols-[1fr_110px_auto] items-center gap-1.5">
+                    <select value={r.code} onChange={e => setRebRows(rows => rows.map((x, k) => k === i ? { ...x, code: e.target.value } : x))} className="rounded-btn border border-border bg-base px-2 py-1 text-[11px] outline-none focus:border-accent/50">
+                      <option value="">选择基金…</option>
+                      {funds.map(f => <option key={f.code} value={f.code}>{f.name.slice(0, 12)} {f.code}</option>)}
+                    </select>
+                    <input type="number" value={r.amount} onChange={e => setRebRows(rows => rows.map((x, k) => k === i ? { ...x, amount: e.target.value } : x))} placeholder="如 3000 / -2000" className="rounded-btn border border-border bg-base px-2 py-1 font-mono text-[11px] outline-none focus:border-accent/50" />
+                    <button onClick={() => setRebRows(rows => rows.length > 1 ? rows.filter((_, k) => k !== i) : [{ code: '', amount: '' }])} className="rounded-btn border border-border px-1.5 py-1 text-[11px] text-muted hover:text-bear">删</button>
                   </div>
                 ))}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button onClick={() => setRebRows(rows => [...rows, { code: '', amount: '' }])} className="rounded-btn border border-border px-2 py-1 text-[11px] text-muted hover:text-accent">+ 加一行</button>
+                  <button onClick={() => void runRebalancePreview()} disabled={rebBusy} className="rounded-btn bg-accent px-3 py-1 text-[11px] font-medium text-white hover:bg-accent/90 disabled:opacity-50">{rebBusy ? '测算中…' : '测算调仓前后偏离'}</button>
+                </div>
+                {rebResult && (
+                  <div className="space-y-2 rounded-btn border border-border bg-base/40 p-2 text-[11px]">
+                    {rebResult.cash_shortfall && <div className="rounded bg-rose-500/10 px-2 py-1 text-rose-400">注意：测算后现金为负（{fmtMoney(rebResult.after.cash_amount)}），超出可用现金。</div>}
+                    <div className="grid grid-cols-3 gap-1.5 text-center">
+                      <div><div className="text-muted">调仓前现金</div><div className="font-mono">{fmtMoney(rebResult.before.cash_amount)} · {fmt(rebResult.before.cash_pct, 1)}%</div></div>
+                      <div><div className="text-muted">调仓后现金</div><div className="font-mono">{fmtMoney(rebResult.after.cash_amount)} · {fmt(rebResult.after.cash_pct, 1)}%</div></div>
+                      <div><div className="text-muted">仓位变化</div><div className="font-mono">{fmt(rebResult.before.invested_pct, 1)}% → {fmt(rebResult.after.invested_pct, 1)}%</div></div>
+                    </div>
+                    <table className="w-full text-[11px]">
+                      <thead><tr className="text-muted"><th className="py-0.5 text-left font-normal">篮子</th><th className="text-right font-normal">调仓前</th><th className="text-right font-normal">调仓后</th><th className="text-right font-normal">目标</th><th className="text-right font-normal">偏离变化</th></tr></thead>
+                      <tbody>
+                        {(rebResult.after.baskets || []).map((ab: BasketRow) => {
+                          const bb = (rebResult.before.baskets || []).find((x: BasketRow) => x.group === ab.group)
+                          const delta = (ab.diff_pt != null && bb?.diff_pt != null) ? ab.diff_pt - bb.diff_pt : null
+                          return (
+                            <tr key={ab.group} className="border-t border-border/50">
+                              <td className="py-0.5">{ab.group}</td>
+                              <td className="py-0.5 text-right font-mono text-muted">{bb?.actual_pct == null ? '—' : `${fmt(bb.actual_pct, 1)}%`}</td>
+                              <td className="py-0.5 text-right font-mono">{ab.actual_pct == null ? '—' : `${fmt(ab.actual_pct, 1)}%`}</td>
+                              <td className="py-0.5 text-right font-mono text-muted">{ab.target_pct == null ? '—' : `${fmt(ab.target_pct, 1)}%`}</td>
+                              <td className={cn('py-0.5 text-right font-mono', delta == null || Math.abs(delta) < 0.005 ? 'text-muted' : delta > 0 ? 'text-amber-500' : 'text-sky-400')}>{delta == null ? '—' : `${sign(delta, 1)}pt`}</td>
+                            </tr>
+                          )
+                        })}
+                      </tbody>
+                    </table>
+                    {rebResult.applied?.length > 0 && (
+                      <div className="text-muted">测算明细：{rebResult.applied.map((x: any) => `${x.name}(${x.code}) ${x.delta_amount > 0 ? '+' : ''}${x.delta_amount}元${x.shares_after != null ? ` → 份额约 ${x.shares_after}` : ''}`).join('；')}</div>
+                    )}
+                    <div className="text-[10.5px] text-muted">{rebResult.note}</div>
+                  </div>
+                )}
               </div>
             </section>
 

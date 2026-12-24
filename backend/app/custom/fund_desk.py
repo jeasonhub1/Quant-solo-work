@@ -364,10 +364,12 @@ def _profile() -> dict:
     return p if isinstance(p, dict) else {}
 
 
-def _basket_allocation(funds_out: list[dict], total_mv: float) -> tuple[list[dict], dict]:
+def _basket_allocation(funds_out: list[dict], total_mv: float, cash_override: float | None = None) -> tuple[list[dict], dict]:
     """篮子配置 vs 目标方案（market-app 账本的现金 + 目标配比 N1），口径为含现金总资产。"""
     prof = _profile()
     cash = _to_float(prof.get("cash_amount"), 0.0) or 0.0
+    if cash_override is not None:
+        cash = cash_override
     total_assets = total_mv + cash
     plan = prof.get("plan") or {}
     targets = plan.get("targets") or {}
@@ -876,11 +878,31 @@ def export_daily() -> dict:
         for i in snaps[d].get("indices") or []:
             recent_idx.setdefault(i["code"], []).append({"date": d, "close": i["close"], "pct": i.get("pct")})
     advices = _read("advices.json", [])
+    market_daily = None
+    try:
+        from app.custom import market_desk as MK
+
+        market_daily = MK.latest_snapshot()
+    except Exception:  # noqa: BLE001
+        market_daily = None
+    portfolio_change: dict = {}
+    if len(days) >= 2:
+        prev_s = snaps[days[-2]].get("summary") or {}
+        cur_s = enriched["summary"]
+        portfolio_change = {
+            "prev_date": days[-2],
+            "market_value_change": round((cur_s.get("total_market_value") or 0) - (prev_s.get("total_market_value") or 0), 2),
+            "total_pnl_change": round((cur_s.get("total_pnl") or 0) - (prev_s.get("total_pnl") or 0), 2),
+            "prev_total_pnl_pct": prev_s.get("total_pnl_pct"),
+            "total_pnl_pct": cur_s.get("total_pnl_pct"),
+        }
     return {
         "date": _today(),
         "generated_at": _now_str(),
         "indices": idx["indices"],
         "recent_index_closes": recent_idx,
+        "market_daily": market_daily,
+        "portfolio_change": portfolio_change,
         "holdings": enriched["funds"],
         "summary": enriched["summary"],
         "profile": {**enriched["profile"], "readonly_hint": "现金、目标配比 N1、规则来自 market-app 账本，只读；调仓建议按此口径给出"},
@@ -1027,11 +1049,90 @@ def setup(registrar: BackendExtensionRegistrar) -> None:
                     "role": (body.get("role") or "").strip(),
                     "title": (body.get("title") or "").strip(),
                     "content": content,
+                    "action": (body.get("action") or "").strip(),
+                    "target_fund": (body.get("target_fund") or "").strip(),
+                    "amount_pct": _to_float(body.get("amount_pct")),
+                    "reason": (body.get("reason") or "").strip(),
+                    "expert": (body.get("expert") or "").strip(),
+                    "status": "pending",
                     "created_at": _now_str(),
                 }
             )
             _write("advices.json", items)
         return JSONResponse({"ok": True, "id": new_id})
+
+    @router.post("/advices/status")
+    async def advice_status(request: Request) -> JSONResponse:
+        body = await request.json()
+        aid = body.get("id")
+        st = str(body.get("status") or "").strip()
+        if st not in ("pending", "adopted", "ignored", "executed"):
+            return JSONResponse({"ok": False, "error": "status 只能是 pending/adopted/ignored/executed"}, status_code=400)
+        with LOCK:
+            items = _read("advices.json", [])
+            hit = None
+            for a in items:
+                if str(a.get("id")) == str(aid):
+                    a["status"] = st
+                    a["status_at"] = _now_str()
+                    hit = a
+                    break
+            if hit is None:
+                return JSONResponse({"ok": False, "error": "建议不存在"}, status_code=404)
+            _write("advices.json", items)
+        return JSONResponse({"ok": True, "id": hit["id"], "status": st})
+
+    @router.post("/rebalance/preview")
+    async def rebalance_preview(request: Request) -> JSONResponse:
+        """假设测算：输入每只基金的买卖金额（正=买入，负=卖出，单位元），返回调仓前后六篮子偏离对照。
+        只做测算，不修改 funds.json / profile.json，真实持仓是否变动由用户手工更新。"""
+        try:
+            body = await request.json()
+        except Exception:
+            body = {}
+        changes_in = body.get("changes") or []
+        if not isinstance(changes_in, list) or not changes_in:
+            return JSONResponse({"ok": False, "error": "请提供 changes: [{code, delta_amount}]"}, status_code=400)
+        enriched = enrich_funds()
+        funds = [dict(x) for x in enriched["funds"]]
+        by_code = {f["code"]: f for f in funds}
+        deltas: dict[str, float] = {}
+        applied = []
+        for c in changes_in:
+            code = str((c or {}).get("code") or "").strip()
+            amt = _to_float((c or {}).get("delta_amount"))
+            if code not in by_code:
+                return JSONResponse({"ok": False, "error": f"基金 {code} 不在自选列表中"}, status_code=400)
+            if amt is None or amt == 0:
+                continue
+            deltas[code] = deltas.get(code, 0.0) + amt
+        if not deltas:
+            return JSONResponse({"ok": False, "error": "没有有效的调仓金额"}, status_code=400)
+        prof = _profile()
+        cash0 = _to_float(prof.get("cash_amount"), 0.0) or 0.0
+        total_mv0 = enriched["summary"]["total_market_value"]
+        cash_after = round(cash0 - sum(deltas.values()), 2)
+        for code, amt in deltas.items():
+            f = by_code[code]
+            if f.get("market_value") is None:
+                return JSONResponse({"ok": False, "error": f"{code} 缺少价格，无法测算"}, status_code=400)
+            f["market_value"] = round(f["market_value"] + amt, 2)
+            px = f.get("price")
+            if px and f.get("shares") is not None:
+                f["shares_after"] = round(f["shares"] + amt / px, 4)
+            applied.append({"code": code, "name": f.get("name"), "delta_amount": round(amt, 2), "price": px, "shares_after": f.get("shares_after")})
+        new_mv = round(sum(f["market_value"] for f in funds if f.get("market_value") is not None), 2)
+        rows_after, info_after = _basket_allocation(funds, new_mv, cash_override=cash_after)
+        return JSONResponse(
+            {
+                "ok": True,
+                "before": {"baskets": enriched["baskets"], "total_market_value": total_mv0, "cash_amount": round(cash0, 2), "cash_pct": enriched["profile"].get("cash_pct"), "invested_pct": enriched["profile"].get("invested_pct"), "total_assets": enriched["profile"].get("total_assets")},
+                "after": {"baskets": rows_after, "total_market_value": new_mv, "cash_amount": cash_after, "cash_pct": info_after.get("cash_pct"), "invested_pct": info_after.get("invested_pct"), "total_assets": info_after.get("total_assets")},
+                "applied": applied,
+                "cash_shortfall": cash_after < 0,
+                "note": "仅为假设测算，不会修改 funds.json 与现金余额；如决定执行，请在交易所/平台操作后手工更新持仓份额与成本。",
+            }
+        )
 
     @router.post("/advices/delete")
     async def delete_advice(request: Request) -> dict:

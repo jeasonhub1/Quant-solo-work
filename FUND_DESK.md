@@ -130,3 +130,10 @@
 - 调度：`_scheduler_tick()` 启动时立即执行一次（关机/休眠后当天过 `auto_time` 且未跑过则补跑），交易日每 30 秒轮询；每批 dsh 失败自动重试 1 次。
 - 增量上下文：事实包附该股上一交易日「## 结论」行，以及近 5/10/20/60 日涨跌、5日均量/20日均量；prompt 要求结论与昨日相反时写明「较昨日转向」及触发条件。
 - 完成通知（可选）：设置环境变量 `NOTIFY_WEBHOOK` 或在 `data/stock_desk/config.json` 写 `notify_webhook`（飞书/企业微信文本消息格式），分析完成后推送每只结论一行 + 页面链接。
+
+## 基金调仓闭环（阶段 3）
+
+- `GET /api/custom/fund-desk/export/daily` 新增 `market_daily`（当日市场快照）、`portfolio_change`（相对上一快照日市值/浮动盈亏变化），`holdings` 带 `day_pnl` 系列字段；dsh 事实包同步携带。
+- 建议追踪：`advices.json` 增加 `action`（从今日结论提取：持有观望/小幅加仓/小幅减仓/结构调整）、`status`（pending/adopted/ignored/executed）、`status_at`、`expert_outputs`（dsh 工具调用记录中的专家分项输出）；`POST /api/custom/fund-desk/advices/status {id,status}` 修改状态；页面「今日调仓建议」支持状态筛选与采纳/已执行/忽略标记。
+- 调仓假设测算：`POST /api/custom/fund-desk/rebalance/preview {changes:[{code,delta_amount}]}`，正数买入/负数卖出（元），返回调仓前后六篮子实际占比与偏离变化、现金变化、测算后份额；只测算不改 `funds.json`。页面「调仓假设测算」卡片可交互。
+- dsh prompt 增加「约束预检」（单只/篮子上限、观察仓、现金下限、持有期/赎回费、估算数据不追涨杀跌）与「专家意见摘要」段；运行结果与建议卡片中可展开查看各专家分项输出（`expert_outputs`）。

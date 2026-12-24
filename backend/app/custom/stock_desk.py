@@ -14,6 +14,7 @@ import json
 import os
 import re
 import subprocess
+import urllib.parse
 import threading
 import time
 import uuid
@@ -121,11 +122,73 @@ def _stock_tech(code: str) -> dict | None:
         k = FD.fetch_kline(code, 120, 1)
     except Exception:
         return None
-    tech = FD.compute_tech(k.get("klines") or [])
+    ks = k.get("klines") or []
+    tech = FD.compute_tech(ks)
     if tech:
         tech["kline_name"] = k.get("name")
         tech["src"] = {"eastmoney": "东财日K·前复权", "tencent": "腾讯日K·前复权", "sina": "新浪日K"}.get(k.get("src") or "", k.get("src") or "")
+        closes = [float(x["close"]) for x in ks if x.get("close") is not None]
+        if len(closes) >= 11:
+            tech["ret10"] = round((closes[-1] / closes[-11] - 1) * 100, 2)
+        vols = [float(x.get("volume") or 0) for x in ks]
+        if len(vols) >= 20:
+            v5 = sum(vols[-5:]) / 5.0
+            v20 = sum(vols[-20:]) / 20.0
+            tech["vol5_vol20"] = round(v5 / v20, 2) if v20 > 0 else None
+        tech["last_date"] = ks[-1].get("date") if ks else None
     return tech
+
+
+def _search_stocks(q: str, limit: int = 10) -> list[dict]:
+    """腾讯 smartbox 搜索 A 股（名称/拼音/代码），只保留沪深北 A 股。"""
+    q = (q or "").strip()
+    if not q:
+        return []
+    url = "https://smartbox.gtimg.cn/s3/?v=2&q=" + urllib.parse.quote(q) + "&t=all"
+    try:
+        req = UReq(url, headers={"User-Agent": "Mozilla/5.0", "Referer": "https://gu.qq.com/"})
+        raw = urlopen(req, timeout=8).read().decode("gbk", errors="replace")
+    except Exception:
+        return []
+    m = re.search(r'v_hint="(.*)"', raw)
+    if not m or not m.group(1):
+        return []
+    try:
+        payload = json.loads('"' + m.group(1).replace('"', '\\"') + '"')
+    except Exception:
+        payload = m.group(1)
+    out: list[dict] = []
+    seen: set[str] = set()
+    for item in payload.split("^"):
+        parts = item.split("~")
+        if len(parts) < 5:
+            continue
+        market, code, name, pinyin, kind = parts[0], parts[1], parts[2], parts[3], parts[4]
+        if market not in ("sh", "sz", "bj") or not re.fullmatch(r"\d{6}", code):
+            continue
+        if not kind.startswith("GP-A") and not kind.startswith("GP-"):
+            continue
+        if kind == "GP" or code in seen:
+            continue
+        seen.add(code)
+        out.append({"code": code, "name": name, "pinyin": pinyin, "market": market, "kind": kind})
+        if len(out) >= limit:
+            break
+    return out
+
+
+def _prev_conclusion(code: str, date: str) -> dict | None:
+    """该股上一交易日（最近一条早于 date）的分析记录与结论行。"""
+    items = [a for a in _read("analyses.json", []) if a.get("code") == code and (a.get("date") or "") < date]
+    if not items:
+        return None
+    items.sort(key=lambda a: ((a.get("date") or ""), a.get("id") or 0))
+    a = items[-1]
+    content = a.get("content") or ""
+    m = re.search(r"##\s*结论\s*\n+(.+)", content)
+    line = (m.group(1).strip() if m else " ".join(content.strip().splitlines()[:1])).strip()
+    line = re.sub(r"^[-*>\s]+", "", line)[:200]
+    return {"date": a.get("date"), "conclusion": line, "id": a.get("id")}
 
 
 def _stocks() -> list[dict]:
@@ -262,7 +325,8 @@ def _fact_lines(facts: dict) -> str:
         f.append(
             f"  技术面({t.get('as_of')}, {t.get('bars')}根日K): 收 {t.get('last')} ({t.get('pct')}%)；MA5 {t.get('ma5')} MA10 {t.get('ma10')} MA20 {t.get('ma20')} MA60 {t.get('ma60')} → {t.get('ma_align')}；"
             f"vsMA20 {t.get('vs_ma20_pct')}% vsMA60 {t.get('vs_ma60_pct')}%；MACD DIF {mac.get('dif')} DEA {mac.get('dea')} 柱 {mac.get('hist')}（前值 {mac.get('hist_prev')}）；"
-            f"RSI14 {t.get('rsi14')}；量比(当日/前5日均量) {t.get('vol_ratio5')}；近5/20/60日 {t.get('ret5')}%/{t.get('ret20')}%/{t.get('ret60')}%；"
+            f"RSI14 {t.get('rsi14')}；量比(当日/前5日均量) {t.get('vol_ratio5')}；5日均量/20日均量 {t.get('vol5_vol20')}；"
+            f"近5/10/20/60日涨跌 {t.get('ret5')}%/{t.get('ret10')}%/{t.get('ret20')}%/{t.get('ret60')}%；"
             f"20日区间位置 {t.get('pos20_pct')}%（低 {t.get('low20')} 高 {t.get('high20')}）；60日低/高 {t.get('low60')}/{t.get('high60')}"
         )
         rec = t.get("recent") or []
@@ -270,6 +334,9 @@ def _fact_lines(facts: dict) -> str:
             f.append("  最近日K: " + "；".join(f"{r['date']} {r['close']} ({r.get('pct')}%)" for r in rec))
     else:
         f.append("  技术面：K线获取失败或数据不足（数据缺失）")
+    prev = facts.get("prev")
+    if prev:
+        f.append(f"  上一交易日结论（{prev.get('date')}）: {prev.get('conclusion')}")
     if facts.get("note"):
         f.append(f"  关注备注: {facts['note']}")
     return "\n".join(f)
@@ -291,6 +358,7 @@ def _task_prompt(date: str, facts_list: list[dict]) -> str:
         "请对每只股票【分别】给出独立分析，不要合并、不要遗漏。输出必须严格按以下格式：每只股票先单独一行标题（原样照抄下面的标题行，只允许这几种字符），再写正文：\n"
         f"{codes_block}\n\n"
         "每只股票正文用 Markdown，固定四个小节：\n"
+        "若该股写有「上一交易日结论」，请先对照：延续上一判断时说明「较昨日延续」；若结论与上一日相反（如昨日偏强观察今日偏弱回避，或反之），必须在结论开头写明「较昨日转向」并写出触发条件（哪个价位/指标/量能变化导致）。\n"
         "## 结论\n（一句话：偏强观察 / 中性观察 / 偏弱回避 三选一 + 核心依据，不得承诺收益或预测确定性涨跌）\n"
         "## 技术面\n（均线排列、现价与MA20/MA60关系、MACD 多空与柱变化、RSI14 区间、量比、20日区间位置、近5/20/60日涨跌；只用给定数字，缺失写「数据缺失」）\n"
         "## 关键位与情景\n（支撑位：20日低点/MA20；压力位：20日高点；给出向上观察条件「若放量站上X…」与向下风险条件「若跌破Y…」，用价位区间表述）\n"
@@ -350,6 +418,32 @@ def _save_analyses(parsed: dict[str, str], name_by_code: dict[str, str], date: s
     return saved
 
 
+def _notify(job: dict, saved: list[dict], source: str) -> None:
+    """可选完成通知：环境变量 NOTIFY_WEBHOOK 或 config.json 的 notify_webhook（飞书/企业微信 文本消息格式）。"""
+    cfg = _read("config.json", {})
+    url = (os.environ.get("NOTIFY_WEBHOOK") or cfg.get("notify_webhook") or "").strip()
+    if not url:
+        return
+    label = "自动" if source == "auto" else "手动"
+    lines = [f"【个股观察台】{job.get('date')} {label}逐股分析 {job.get('status')}：{len(saved)} 只"]
+    for r in saved:
+        c = r.get("content") or ""
+        m = re.search(r"##\s*结论\s*\n+(.+)", c)
+        concl = (m.group(1).strip() if m else "")[:90]
+        lines.append(f"- {r.get('name')}({r.get('code')})：{concl or '已生成'}")
+    if job.get("warnings"):
+        lines.append("提示：" + "；".join(str(x) for x in job["warnings"])[:200])
+    if job.get("error"):
+        lines.append("错误：" + str(job["error"])[:200])
+    lines.append("查看：http://127.0.0.1:3018/stock-desk")
+    body = json.dumps({"msgtype": "text", "text": {"content": "\n".join(lines)}}, ensure_ascii=False).encode("utf-8")
+    try:
+        req = UReq(url, data=body, headers={"Content-Type": "application/json"}, method="POST")
+        urlopen(req, timeout=8).read()
+    except Exception:
+        pass
+
+
 def _bg_analyze(job_id: str, codes: list[str], source: str) -> None:
     job = _JOBS[job_id]
     date = job["date"]
@@ -360,7 +454,7 @@ def _bg_analyze(job_id: str, codes: list[str], source: str) -> None:
         for s in targets:
             q = _quote(s["code"])
             tech = _stock_tech(s["code"])
-            facts_list.append({"code": s["code"], "name": s.get("name") or (q or {}).get("name") or s["code"], "note": s.get("note") or "", "quote": q, "tech": tech, "as_of": date})
+            facts_list.append({"code": s["code"], "name": s.get("name") or (q or {}).get("name") or s["code"], "note": s.get("note") or "", "quote": q, "tech": tech, "prev": _prev_conclusion(s["code"], date), "as_of": date})
         name_by_code = {f["code"]: f["name"] for f in facts_list}
         parsed: dict[str, str] = {}
         errors: list[str] = []
@@ -379,7 +473,11 @@ def _bg_analyze(job_id: str, codes: list[str], source: str) -> None:
 
             res = _run_dsh_text(_task_prompt(date, batch), timeout=360, on_progress=on_prog)
             if res.get("status") != "ok":
-                errors.append(f"第 {bi + 1} 批失败：{res.get('error') or res.get('status')}")
+                with _JOBS_LOCK:
+                    job["stage"] = f"{prefix}第 1 次失败，重试中…"
+                res = _run_dsh_text(_task_prompt(date, batch), timeout=360, on_progress=on_prog)
+            if res.get("status") != "ok":
+                errors.append(f"第 {bi + 1} 批失败（已重试 1 次）：{res.get('error') or res.get('status')}")
                 continue
             got = _split_sections(res.get("final") or "", [x["code"] for x in batch])
             parsed.update(got)
@@ -407,8 +505,12 @@ def _bg_analyze(job_id: str, codes: list[str], source: str) -> None:
             job.update({"status": "error", "stage": "失败", "error": f"分析异常: {type(e).__name__}: {str(e)[:200]}", "finished_at": _now_str()})
     with _LOCK:
         runs = _read("runs.json", [])
-        runs.insert(0, {"job_id": job_id, "date": date, "codes": codes, "source": source, "status": job.get("status"), "duration_s": job.get("duration_s"), "created_at": job.get("created_at"), "warnings": job.get("warnings") or []})
+        runs.insert(0, {"job_id": job_id, "date": date, "codes": codes, "source": source, "status": job.get("status"), "duration_s": job.get("duration_s"), "created_at": job.get("created_at"), "finished_at": job.get("finished_at"), "warnings": job.get("warnings") or [], "error": job.get("error") or ""})
         _write("runs.json", runs[:50])
+    try:
+        _notify(job, [{"code": r["code"], "name": r["name"], "content": r["content"]} for r in saved], source)  # type: ignore[name-defined]
+    except Exception:
+        pass
 
 
 def _start_job(codes: list[str], source: str = "manual") -> dict:
@@ -434,34 +536,40 @@ def _config() -> dict:
     return {"auto_enabled": bool(cfg.get("auto_enabled", False)), "auto_time": cfg.get("auto_time") or "15:10", "last_auto_date": cfg.get("last_auto_date") or ""}
 
 
+def _scheduler_tick() -> str:
+    """调度一次：返回 skip 原因或 started/``busy``。启动时也会调用，实现关机/休眠后的当日补跑。"""
+    cfg = _config()
+    if not cfg["auto_enabled"]:
+        return "disabled"
+    now = _now()
+    if now.weekday() >= 5:
+        return "weekend"
+    if now.strftime("%H:%M") < cfg["auto_time"]:
+        return "not_due"
+    today = now.strftime("%Y-%m-%d")
+    if cfg.get("last_auto_date") == today:
+        return "already_ran"
+    with _JOBS_LOCK:
+        if any(j.get("status") == "running" for j in _JOBS.values()):
+            return "busy"
+    codes = [s["code"] for s in _stocks()]
+    if not codes:
+        return "no_stocks"
+    if not DSH._api_key():
+        return "no_key"
+    _write("config.json", {**cfg, "last_auto_date": today, "last_auto_at": _now_str()})
+    _start_job(codes, source="auto")
+    return "started"
+
+
 def _scheduler_loop() -> None:
-    """交易日定时自动分析：周一到周五，到达 auto_time 后每个自然日只自动跑一次。"""
+    """交易日定时自动分析：周一到周五，到达 auto_time 后每个自然日只自动跑一次；启动时先补跑一次。"""
     while True:
         try:
-            time.sleep(30)
-            cfg = _config()
-            if not cfg["auto_enabled"]:
-                continue
-            now = _now()
-            if now.weekday() >= 5:
-                continue
-            if now.strftime("%H:%M") < cfg["auto_time"]:
-                continue
-            if cfg.get("last_auto_date") == now.strftime("%Y-%m-%d"):
-                continue
-            with _JOBS_LOCK:
-                if any(j.get("status") == "running" for j in _JOBS.values()):
-                    continue
-            codes = [s["code"] for s in _stocks()]
-            if not codes:
-                continue
-            if not DSH._api_key():
-                continue
-            # 先标记今日已自动执行，避免失败后每 30 秒重复触发
-            _write("config.json", {**cfg, "last_auto_date": now.strftime("%Y-%m-%d")})
-            _start_job(codes, source="auto")
+            _scheduler_tick()
         except Exception:
-            continue
+            pass
+        time.sleep(30)
 
 
 # --------------------------------------------------------------------------- endpoints
@@ -471,6 +579,10 @@ def setup(registrar: BackendExtensionRegistrar) -> None:
     @router.get("/health")
     def health() -> dict:
         return {"ok": True, "time": _now_str(), "data_root": str(_root())}
+
+    @router.get("/search")
+    def search_stocks(q: str = Query("")) -> dict:
+        return {"ok": True, "items": _search_stocks(q)}
 
     @router.get("/stocks")
     def list_stocks() -> dict:
@@ -570,7 +682,14 @@ def setup(registrar: BackendExtensionRegistrar) -> None:
 
     @router.get("/runs")
     def runs(limit: int = Query(10)) -> dict:
-        return {"ok": True, "items": _read("runs.json", [])[: max(1, limit)]}
+        items = _read("runs.json", [])
+        with _JOBS_LOCK:
+            live = [
+                {"job_id": j.get("job_id"), "date": j.get("date"), "source": j.get("source"), "status": "running", "stage": j.get("stage"), "created_at": j.get("created_at"), "duration_s": None}
+                for j in _JOBS.values()
+                if j.get("status") == "running"
+            ]
+        return {"ok": True, "items": (live + items)[: max(1, limit)]}
 
     registrar.include_router(router)
 

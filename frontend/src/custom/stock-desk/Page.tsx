@@ -95,6 +95,10 @@ export function StockDesk() {
   const [activeCode, setActiveCode] = useState('')
   const [cfg, setCfg] = useState<AutoCfg>({ auto_enabled: false, auto_time: '15:10' })
   const [cfgSaving, setCfgSaving] = useState(false)
+  const [query, setQuery] = useState('')
+  const [sugs, setSugs] = useState<{ code: string; name: string }[]>([])
+  const [runs, setRuns] = useState<{ job_id: string; date: string; source: string; status: string; duration_s?: number | null; created_at?: string; error?: string; warnings?: string[] }[]>([])
+  const [jobStage, setJobStage] = useState('')
 
   const toast = useCallback((msg: string) => {
     setNotice(msg)
@@ -119,22 +123,43 @@ export function StockDesk() {
     try { setCfg(await req<AutoCfg>('/config')) } catch { /* ignore */ }
   }, [])
 
+  const loadRuns = useCallback(async () => {
+    try { const j = await req<{ items: typeof runs }>('/runs?limit=10'); setRuns(j.items || []) } catch { /* ignore */ }
+  }, [])
+
   const loadAll = useCallback(async (manual = false) => {
     setLoading(true)
-    await Promise.all([loadStocks(), loadAnalyses(), loadCfg()])
+    await Promise.all([loadStocks(), loadAnalyses(), loadCfg(), loadRuns()])
     setLoading(false)
     if (manual) toast('已刷新')
-  }, [loadStocks, loadAnalyses, loadCfg, toast])
+  }, [loadStocks, loadAnalyses, loadCfg, loadRuns, toast])
 
   useEffect(() => { void loadAll() }, [loadAll])
 
+  // 输入名称/拼音/代码 → 腾讯 smartbox 搜索 A 股候选（250ms 防抖）
+  useEffect(() => {
+    const q = query.trim()
+    if (!q) { setSugs([]); return }
+    const t = window.setTimeout(() => {
+      void req<{ items: { code: string; name: string }[] }>(`/search?q=${encodeURIComponent(q)}`)
+        .then(j => setSugs(j.items || []))
+        .catch(() => setSugs([]))
+    }, 250)
+    return () => window.clearTimeout(t)
+  }, [query])
+
+  const pickSug = (it: { code: string; name: string }) => {
+    setCode(it.code); setQuery(`${it.name} ${it.code}`); setSugs([])
+  }
+
   const addStock = async () => {
-    const c = code.trim()
-    if (!/^\d{6}$/.test(c)) { toast('请输入 6 位 A 股代码，如 600519、000001、300750'); return }
+    const picked = sugs.find(it => query.includes(it.code))
+    const c = (code.trim() || picked?.code || query.match(/\d{6}/)?.[0] || '').trim()
+    if (!/^\d{6}$/.test(c)) { toast('请输入股票名称/拼音或 6 位代码，并从候选中选择（如 茅台 → 600519）'); return }
     try {
       const j = await req<{ action: string; name: string }>('/stocks', { method: 'POST', body: JSON.stringify({ code: c, note: note.trim() }) })
       toast(`${j.action === 'updated' ? '已更新' : '已添加'}观察股：${j.name}（${c}）`)
-      setCode(''); setNote('')
+      setCode(''); setQuery(''); setSugs([]); setNote('')
       await loadStocks()
     } catch (e: any) { toast(`添加失败：${e.message}`) }
   }
@@ -171,7 +196,7 @@ export function StockDesk() {
       setJobRes(finalJob)
       if (finalJob.status === 'ok') {
         toast(`今日逐股分析完成：${finalJob.results?.length || 0} 只${finalJob.missing?.length ? `，缺 ${finalJob.missing.length} 只` : ''}`)
-        await Promise.all([loadStocks(), loadAnalyses()])
+        await Promise.all([loadStocks(), loadAnalyses(), loadRuns()])
         if (finalJob.date) { setActiveDate(finalJob.date); setActiveCode('') }
       } else {
         toast(`分析未成功：${finalJob.error || finalJob.status || '未知错误'}`)
@@ -179,7 +204,7 @@ export function StockDesk() {
     } catch (e: any) {
       setJobRes({ status: 'error', error: e?.message || '网络异常' })
       toast(`分析失败：${e?.message || '网络异常'}`)
-    } finally { setRunning(false); setStage('') }
+    } finally { setRunning(false); setStage(''); setJobStage(''); void loadRuns() }
   }
 
   const saveCfg = async (next: AutoCfg) => {
@@ -190,6 +215,17 @@ export function StockDesk() {
       toast(j.auto_enabled ? `已开启：交易日 ${j.auto_time} 自动逐股分析` : '已关闭自动分析')
     } catch (e: any) { toast(`保存设置失败：${e.message}`) } finally { setCfgSaving(false) }
   }
+
+  useEffect(() => {
+    if (!running) { setJobStage(''); return }
+    const t = window.setInterval(() => {
+      void req<{ items: { status: string; stage?: string }[] }>('/runs?limit=1').then(j => {
+        const last = j.items?.[0]
+        if (last?.status === 'running' && last.stage) setJobStage(last.stage)
+      }).catch(() => { /* ignore */ })
+    }, 3000)
+    return () => window.clearInterval(t)
+  }, [running])
 
   const dates = useMemo(() => Array.from(new Set(analyses.map(a => a.date))).sort().reverse(), [analyses])
   const today = new Date(Date.now() + 8 * 3600 * 1000).toISOString().slice(0, 10)
@@ -302,8 +338,20 @@ export function StockDesk() {
           {/* 添加表单 */}
           <div className="grid grid-cols-1 items-end gap-2 border-t border-border p-3 md:grid-cols-[1fr_1.4fr_auto]">
             <div>
-              <label className="text-[11px] text-muted">股票代码（6 位）</label>
-              <input value={code} onChange={e => setCode(e.target.value.replace(/[^\d]/g, '').slice(0, 6))} onKeyDown={e => { if (e.key === 'Enter') void addStock() }} placeholder="如 600519 / 000001 / 300750" className="mt-1 w-full rounded-btn border border-border bg-base px-3 py-1.5 font-mono text-sm outline-none focus:border-accent/50" />
+              <label className="text-[11px] text-muted">股票名称 / 拼音 / 6 位代码（搜索选择）</label>
+              <div className="relative">
+                <input value={query} onChange={e => { const v = e.target.value; setQuery(v); setCode(v.replace(/[^\d]/g, '').slice(0, 6)) }} onKeyDown={e => { if (e.key === 'Enter') void addStock() }} placeholder="如 茅台 / gzmt / 600519" className="mt-1 w-full rounded-btn border border-border bg-base px-3 py-1.5 font-mono text-sm outline-none focus:border-accent/50" />
+                {sugs.length > 0 && (
+                  <div className="absolute left-0 right-0 top-full z-30 mt-1 max-h-56 overflow-auto rounded-btn border border-border bg-surface shadow-lg">
+                    {sugs.map(it => (
+                      <button key={it.code} type="button" onMouseDown={e => { e.preventDefault(); pickSug(it) }} className="flex w-full items-center justify-between px-3 py-1.5 text-left text-xs hover:bg-elevated/60">
+                        <span>{it.name}</span>
+                        <span className="ml-2 font-mono text-[11px] text-muted">{it.code}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
             </div>
             <div>
               <label className="text-[11px] text-muted">备注（观察理由 / 关注点，会带进个股分析）</label>
@@ -329,6 +377,40 @@ export function StockDesk() {
             <span className="text-[11px] text-muted">建议收盘后 15:10 以后；依赖本服务（:3018）处于运行状态，触发时会自动保存每只股票的分析到本页。</span>
           </div>
         </section>
+
+        {/* 最近运行记录 */}
+        {runs.length > 0 && (
+          <section className="rounded-card border border-border bg-surface">
+            <div className="flex items-center justify-between border-b border-border px-4 py-2.5">
+              <h2 className="text-sm font-semibold">最近运行记录 <span className="ml-1 text-[11px] font-normal text-muted">（最近 {runs.length} 次，自动任务失败自动重试 1 次；后端启动时对当天漏跑自动补跑）</span></h2>
+              {jobStage && <span className="text-[11px] text-accent">{jobStage}</span>}
+            </div>
+            <div className="overflow-auto">
+              <table className="w-full text-xs">
+                <thead><tr className="border-b border-border text-[11px] text-muted">
+                  <th className="px-3 py-1.5 text-left font-normal">发起时间</th>
+                  <th className="px-2 py-1.5 text-left font-normal">日期</th>
+                  <th className="px-2 py-1.5 text-left font-normal">来源</th>
+                  <th className="px-2 py-1.5 text-left font-normal">状态</th>
+                  <th className="px-2 py-1.5 text-right font-normal">耗时</th>
+                  <th className="px-3 py-1.5 text-left font-normal">说明</th>
+                </tr></thead>
+                <tbody>
+                  {runs.map(r => (
+                    <tr key={r.job_id} className="border-b border-border/50">
+                      <td className="px-3 py-1.5 font-mono text-[11px] text-muted">{r.created_at || '—'}</td>
+                      <td className="px-2 py-1.5 font-mono text-[11px]">{r.date}</td>
+                      <td className="px-2 py-1.5 text-[11px]">{r.source === 'auto' ? '定时' : '手动'}</td>
+                      <td className="px-2 py-1.5"><span className={cn('rounded-full px-1.5 py-0.5 text-[10.5px]', r.status === 'ok' ? 'bg-emerald-500/15 text-emerald-500' : r.status === 'running' ? 'bg-sky-500/15 text-sky-400' : 'bg-rose-500/15 text-rose-400')}>{r.status === 'ok' ? '成功' : r.status === 'running' ? '进行中' : '失败'}</span></td>
+                      <td className="px-2 py-1.5 text-right font-mono text-[11px] text-muted">{r.duration_s == null ? '—' : `${r.duration_s}s`}</td>
+                      <td className="px-3 py-1.5 text-[11px] text-muted">{r.error || (r.warnings?.length ? r.warnings.join('；') : '—')}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+        )}
 
         {/* 逐股分析结果 */}
         <section className="rounded-card border border-border bg-surface">

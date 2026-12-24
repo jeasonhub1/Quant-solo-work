@@ -122,3 +122,11 @@
 ## 与上游的关系
 
 本仓库以上游 `tick-stock-panel` 为基础做增量扩展，上游原有功能未做破坏性改动；上游代码版权与 MIT 许可见 `LICENSE`。
+
+## 个股观察台（StockDesk，阶段 2 增强）
+
+- `GET /api/custom/stock-desk/search?q=茅台`：腾讯 smartbox 搜索 A 股（名称/拼音/代码），前端添加观察股时下拉选择。
+- `GET /api/custom/stock-desk/runs?limit=10`：运行记录（含正在进行任务的实时 stage、失败原因、耗时）；页面「最近运行记录」表展示。
+- 调度：`_scheduler_tick()` 启动时立即执行一次（关机/休眠后当天过 `auto_time` 且未跑过则补跑），交易日每 30 秒轮询；每批 dsh 失败自动重试 1 次。
+- 增量上下文：事实包附该股上一交易日「## 结论」行，以及近 5/10/20/60 日涨跌、5日均量/20日均量；prompt 要求结论与昨日相反时写明「较昨日转向」及触发条件。
+- 完成通知（可选）：设置环境变量 `NOTIFY_WEBHOOK` 或在 `data/stock_desk/config.json` 写 `notify_webhook`（飞书/企业微信文本消息格式），分析完成后推送每只结论一行 + 页面链接。

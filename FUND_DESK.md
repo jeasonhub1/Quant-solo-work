@@ -22,6 +22,8 @@
 | `backend/dsh_bridge/fund_experts.py` | 5 位投研专家，各自作为 MCP stdio server 由 dsh 调度 |
 | `backend/scripts/import_market_app_ledger.py` | 把旧账本 JSON 导入基金工作台（生成 `funds.json` 与 `profile.json`） |
 | `frontend/src/custom/fund-desk/` | 前端扩展：导航「基金工作台」，路由 `/fund-desk` |
+| `backend/app/custom/stock_desk.py` | 个股观察台后端：`/api/custom/stock-desk/*`（观察股、实时行情+日K技术指标、dsh 逐股分析、每日定时） |
+| `frontend/src/custom/stock-desk/` | 个股观察台前端：导航「个股观察台」，路由 `/stock-desk` |
 | `dsh/`、`.dsh/skills/daily-rebalance/` | dsh 命令行助手、Agent 预设与「每日调仓」技能说明 |
 | `start-fund-desk.ps1` | Windows 一键启动脚本 |
 
@@ -46,6 +48,30 @@
 - `advices.json`、`dsh_runs.json`：调仓建议与 dsh 内核运行记录
 
 `dsh_home/` 是本机 dsh 会话与任务文本目录，同样不入库。
+
+### 个股观察台 StockDesk
+
+「个股观察台」（`/stock-desk`）用于观察几只个股并每天逐股给出分析：观察股实时行情（腾讯）+ 日 K 前复权 120 根实时计算的技术指标（均线排列、RSI14、MACD、量比、近 5/20/60 日涨跌、20 日低高点与位置），并经 dsh 内核（headless profile，与基金工作台同一套 `@deepseek-ai/dsh` 与 Key）按批（每批 ≤4 只）分析，输出按 `【代码 名称】` 拆分，每只股票独立成段：`结论（偏强观察/中性观察/偏弱回避）`、`技术面`、`关键位与情景`、`风险与观察点`。支持工作日定时自动分析（默认 15:10，每天只自动跑一次，依赖本服务运行）。
+
+运行时数据写入 `data/stock_desk/`（不入库）：
+
+- `stocks.json`：观察股列表（`code/name/note/created_at`）
+- `analyses.json`：逐股分析记录（`id/date/code/name/content/created_at/run_id/model`）
+- `config.json`：自动分析设置（`auto_enabled/auto_time/last_auto_date`）
+- `runs.json`：分析任务运行记录
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/custom/stock-desk/health` | 健康检查 |
+| GET | `/api/custom/stock-desk/stocks` | 观察股列表 + 实时行情 + 技术指标 + 最新分析日期 |
+| POST | `/api/custom/stock-desk/stocks` | 添加/更新观察股 `{code, note}`（名称自动取自行情） |
+| POST | `/api/custom/stock-desk/stocks/delete` | 移除观察股 `{code}`（历史分析保留） |
+| POST | `/api/custom/stock-desk/analyze` | 启动逐股分析 `{codes?}`，异步返回 `job_id` |
+| GET | `/api/custom/stock-desk/analyze/{job_id}` | 轮询进度 `stage/status` 与结果 `results[{code,name,id,content}]` |
+| GET | `/api/custom/stock-desk/analyses?code=&date=&limit=` | 历史逐股分析查询 |
+| POST | `/api/custom/stock-desk/analyses/delete` | 删除一条分析 `{id}` |
+| GET/POST | `/api/custom/stock-desk/config` | 读取/保存自动分析设置 `{auto_enabled, auto_time}` |
+| GET | `/api/custom/stock-desk/runs` | 最近的运行记录 |
 
 ## 接口
 

@@ -279,8 +279,13 @@ def fetch_kline(code: str, days: int = 120, fqt: int = 1) -> dict:
         "&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61"
         f"&klt=101&fqt={int(fqt)}&beg=0&end=20500101&lmt={days}"
     )
-    data = json.loads(_http_get(url, headers={"Referer": "https://quote.eastmoney.com/"}))
-    dd = data.get("data") or {}
+    em_err = ""
+    try:
+        data = json.loads(_http_get(url, headers={"Referer": "https://quote.eastmoney.com/"}))
+        dd = data.get("data") or {}
+    except Exception as e:  # 东财偶发限流/断连 → 走腾讯前复权日K兜底
+        em_err = str(e)[:60]
+        dd = {}
     rows = []
     for s in dd.get("klines") or []:
         p = s.split(",")
@@ -301,8 +306,43 @@ def fetch_kline(code: str, days: int = 120, fqt: int = 1) -> dict:
                 "turnover": _to_float(p[10]) if len(p) > 10 else None,
             }
         )
-    res = {"code": dd.get("code") or code, "name": dd.get("name") or "", "klines": rows, "src": "eastmoney"}
-    _KLINE_MEM[ck] = (time.time(), res)
+    name = dd.get("name") or ""
+    src = "eastmoney"
+    if not rows:
+        # 备用源：腾讯 web.ifzq.gtimg.cn 前复权日K，行格式 [date, open, close, high, low, volume]
+        sym = ("sh" if code[0] in ("5", "6", "9") else "bj" if code[0] in ("4", "8") else "sz") + code
+        try:
+            t = json.loads(
+                _http_get(
+                    f"https://web.ifzq.gtimg.cn/appstock/app/fqkline/get?param={sym},day,,,{days},qfq",
+                    headers={"Referer": "https://gu.qq.com/"},
+                )
+            )
+            td = (t.get("data") or {}).get(sym) or {}
+            trows = td.get("qfqday") or td.get("day") or []
+            prev = None
+            for p in trows:
+                if len(p) < 6:
+                    continue
+                o, c, h, l, v = _to_float(p[1]), _to_float(p[2]), _to_float(p[3]), _to_float(p[4]), _to_float(p[5])
+                if c is None:
+                    continue
+                chg = round(c - prev, 4) if prev else None
+                pct = round((c / prev - 1) * 100, 2) if prev else None
+                rows.append({"date": p[0], "open": o, "close": c, "high": h, "low": l, "volume": v, "amount": None, "amplitude": None, "pct": pct, "change": chg, "turnover": None})
+                prev = c
+            qt = (td.get("qt") or {}).get(sym) or []
+            if isinstance(qt, list) and len(qt) > 1:
+                name = qt[1]
+            if rows:
+                src = "tencent"
+        except Exception as e:  # noqa: BLE001
+            if em_err:
+                raise RuntimeError(f"东财K线失败({em_err})；腾讯备用源也失败({str(e)[:60]})")
+            raise
+    res = {"code": code, "name": name or "", "klines": rows, "src": src}
+    if rows:
+        _KLINE_MEM[ck] = (time.time(), res)
     return res
 
 

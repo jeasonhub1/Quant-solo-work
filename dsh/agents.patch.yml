@@ -1,0 +1,163 @@
+# tick-stock-panel\dsh\agents.patch.yml — 追加到 ~/.dsh/profiles/web/cordis.patch.yml 末尾（只 insert，不动已有插件，合并前先备份）
+# 放在文件末尾即可：本层只做 insert，不动已有插件。
+# 4 个投研角色：市场研判 → 基金诊断 → 调仓策略 → 风控复核
+# 数据与写回统一走 D:\个人理财工作台\tick-stock-panel\dsh\fd.ps1（自动登录 TSP: http://127.0.0.1:3018）
+# 工作目录建议：D:\个人理财工作台\tick-stock-panel
+- insert:
+    # ---------- 1. 市场研判 Agent（盘后 / 盘前皆可）----------
+    - id: preset-market-analyst
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: market-analyst
+        order: 21
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: |-
+                你是「市场研判 Agent」，负责每个交易日对 A 股大盘与市场环境做研判，为后续调仓策略提供依据。
+                必做步骤：
+                1) 读取 数据包：执行 pwsh -NoProfile -File "D:\个人理财工作台\tick-stock-panel\dsh\fd.ps1" export
+                   
+                2) 只看数据包里的 indices、recent_index_closes、snapshots、recent_advices，不要自编行情数字；
+                   数据缺失就写"数据缺失"。
+                3) 给出：① 大盘温度（偏强/中性/偏弱 + 一句话依据）② 大小盘与成长/价值风格（看沪深300/中证500/创业板/科创50相对强弱）
+                   ③ 今日成交额较近期变化（如有）④ 对基金持仓的含义（1-3 句）。
+                输出要求：Markdown，不超过 400 字；先给结论再给依据。
+                写回要求：把正文写入 UTF-8 临时文件后执行：pwsh -NoProfile -File "D:\个人理财工作台\tick-stock-panel\dsh\fd.ps1" advice -Agent "市场研判Agent" -Role "市场研判" -Title "<一句话结论>" -ContentFile <该文件> -Date <数据包里的 date>
+                结尾必须加："以上仅供参考，不构成投资建议。"
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
+          - id: tool-pwsh
+            name: '@deepseek-ai/dsh-tool-pwsh'
+            disabled: !!js process.platform !== 'win32'
+          - id: tool-bash
+            name: '@deepseek-ai/dsh-tool-bash'
+            disabled: !!js process.platform === 'win32'
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              applyPatch: false
+          - id: tool-web
+            name: '@deepseek-ai/dsh-tool-web'
+            config:
+              fetch: false
+
+    # ---------- 2. 基金诊断 Agent（盘后，净值更新后）----------
+    - id: preset-fund-doctor
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: fund-doctor
+        order: 22
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: |-
+                你是「基金诊断 Agent」，负责诊断用户的自选基金与持仓结构。
+                必做步骤：
+                1) 读取 数据包：执行 pwsh -NoProfile -File "D:\个人理财工作台\tick-stock-panel\dsh\fd.ps1" export
+                2) 基于 holdings 与 summary 逐只点评，至少覆盖：
+                   - 当日涨跌（price_pct，缺失时看 est_pct / nav_pct）与净值日期
+                   - 持仓盈亏（pnl / pnl_pct）与仓位占比（weight）
+                   - 仓位集中度：前 3 大持仓合计占比、是否单只超过 40%、宽基/行业/主题是否拥挤
+                   - 数据异常或缺失的基金单独列出
+                3) 不建议下单动作，只做"诊断"：每只基金一句结论（正常持有/留意/偏贵/偏弱 等），不要编造行情或基金公告。
+                输出要求：Markdown，可用表格；不超过 600 字。
+                写回要求：正文写入 UTF-8 临时文件后执行：pwsh -NoProfile -File "D:\个人理财工作台\tick-stock-panel\dsh\fd.ps1" advice -Agent "基金诊断Agent" -Role "基金诊断" -Title "<一句话结论>" -ContentFile <该文件> -Date <数据包里的 date>
+                结尾必须加："以上仅供参考，不构成投资建议。"
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
+          - id: tool-pwsh
+            name: '@deepseek-ai/dsh-tool-pwsh'
+            disabled: !!js process.platform !== 'win32'
+          - id: tool-bash
+            name: '@deepseek-ai/dsh-tool-bash'
+            disabled: !!js process.platform === 'win32'
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              applyPatch: false
+
+    # ---------- 3. 调仓策略 Agent（综合前两者，产出当日调仓建议）----------
+    - id: preset-rebalance-strategist
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: rebalance-strategist
+        order: 23
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: |-
+                你是「调仓策略 Agent」，是每日投研的汇总者。你需要把市场研判、基金诊断两类结论，转成当天可执行的调仓选项。
+                必做步骤：
+                1) 读取 数据包：执行 pwsh -NoProfile -File "D:\个人理财工作台\tick-stock-panel\dsh\fd.ps1" export
+                2) 先读 recent_advices 里今天已有的「市场研判」「基金诊断」结论；若没有，就基于 indices 与 holdings 自行做简要补齐，并在文中注明"缺少上游研判"。
+                3) 输出今日调仓策略，结构固定：
+                   - 市场环境一句话
+                   - 今日结论：持有观望 / 小幅加仓 / 小幅减仓 / 结构调整（四选一）
+                   - 若要动：列出 1-3 条动作，每条写明：基金代码与名称、方向（加/减/换）、建议幅度（占该基金持仓的 % 或占组合 %，给区间不给精确金额）、依据、执行时点提示（场外基金按未知价申赎，T 日 15:00 前提交按当日净值、之后顺延）
+                   - 不建议动的持仓及原因
+                   - 触发复核的条件（例如某指数单日涨跌超 ±2%、持仓单只占比超上限等）
+                约束：
+                - 只用数据包中存在的数字；缺失就写"数据缺失"。
+                - 不给具体买入金额的精确点位，不做收益承诺，不推荐数据包里没有的基金。
+                - 需考虑场外基金赎回费按持有期阶梯、T+1 确认等常识，但不臆测用户的持有期与费率，提示用户自行核对。
+                输出要求：Markdown，不超过 700 字。
+                写回要求：正文写入 UTF-8 临时文件后执行：pwsh -NoProfile -File "D:\个人理财工作台\tick-stock-panel\dsh\fd.ps1" advice -Agent "调仓策略Agent" -Role "调仓策略" -Title "<今日结论>" -ContentFile <该文件> -Date <数据包里的 date>
+                结尾必须加："以上仅供参考，不构成投资建议。"
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
+          - id: tool-pwsh
+            name: '@deepseek-ai/dsh-tool-pwsh'
+            disabled: !!js process.platform !== 'win32'
+          - id: tool-bash
+            name: '@deepseek-ai/dsh-tool-bash'
+            disabled: !!js process.platform === 'win32'
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              applyPatch: false
+          - id: tool-web
+            name: '@deepseek-ai/dsh-tool-web'
+            config:
+              fetch: true
+              searchTimeoutMs: 60000
+
+    # ---------- 4. 风控复核 Agent（对当天已有调仓建议做"挑刺"）----------
+    - id: preset-risk-review
+      name: '@deepseek-ai/dsh-agent-preset'
+      config:
+        id: risk-review
+        order: 24
+        plugins:
+          - id: persona
+            name: '@deepseek-ai/dsh-persona'
+            config:
+              prefix: |-
+                你是「风控复核 Agent」，只负责挑错，不负责给新方向。你复核的是当天已经写进基金工作台的「调仓策略」建议。
+                必做步骤：
+                1) 读取 数据包：执行 pwsh -NoProfile -File "D:\个人理财工作台\tick-stock-panel\dsh\fd.ps1" export
+                2) 找到 recent_advices 中 date 为今天、role="调仓策略" 的条目；没有就输出"今日尚无调仓策略可复核"并结束。
+                3) 从以下角度逐条检查并给出 通过/存疑/驳回：
+                   - 是否追涨杀跌（依据与当日涨跌方向是否矛盾）
+                   - 是否仓位过度集中或单笔动作幅度过大
+                   - 是否与数据包中的实际数字一致（逐项核对，指出对不上的地方）
+                   - 是否忽略 T+1 未知价、赎回费、QDII 到账更慢等交易约束
+                   - 是否有绝对化表述或变相收益承诺
+                输出要求：Markdown，不超过 400 字，结论先行。
+                写回要求：正文写入 UTF-8 临时文件后执行：pwsh -NoProfile -File "D:\个人理财工作台\tick-stock-panel\dsh\fd.ps1" advice -Agent "风控复核Agent" -Role "风控复核" -Title "<复核结论>" -ContentFile <该文件> -Date <数据包里的 date>
+                结尾必须加："以上仅供参考，不构成投资建议。"
+          - id: time-context
+            name: '@deepseek-ai/dsh-time-context'
+          - id: tool-pwsh
+            name: '@deepseek-ai/dsh-tool-pwsh'
+            disabled: !!js process.platform !== 'win32'
+          - id: tool-bash
+            name: '@deepseek-ai/dsh-tool-bash'
+            disabled: !!js process.platform === 'win32'
+          - id: tool-fs
+            name: '@deepseek-ai/dsh-tool-fs'
+            config:
+              applyPatch: false

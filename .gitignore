@@ -123,3 +123,6 @@ reports/cursor_tickflow_pro_rate_limit_p0.bundle
 
 # 协议变更工作文档 (含贡献者个人信息, 自述不入库 — CONTRIBUTING §8/§14.4)
 relicensing/
+
+# ===== FundDesk：dsh 内核运行目录（含本机会话/任务文本，绝不入库） =====
+dsh_home/

@@ -1,0 +1,68 @@
+# 基金工作台 FundDesk（Tick Stock Panel 扩展）
+
+在开源项目 [tick-stock-panel](https://github.com/shy3130/tick-stock-panel)（MIT）之上，通过其官方扩展机制新增的「基金工作台」模块：
+
+- 关注基金的自选、净值走势、成本/份额/浮动盈亏、每日快照归档
+- A 股 8 大指数实时行情（腾讯）与基金净值/估值（东方财富）
+- 六篮子配置 vs 目标方案（N1）的偏离对照，含现金口径
+- dsh（DeepSeek Harness）内核驱动的四位投研专家（市场研判 / 基金诊断 / 调仓策略 / 风控复核），给出当日调仓建议并写回「今日调仓建议」
+- 真实账本导入脚本（来源于个人旧账本格式，字段见脚本说明）
+
+> 所有内容仅供研究与记录，不构成投资建议；系统只做分析研判，不下单、不执行资金操作。
+
+## 文件一览
+
+| 路径 | 作用 |
+| --- | --- |
+| `backend/app/custom/fund_desk.py` | 后端扩展：`/api/custom/fund-desk/*`（自选基金、指数、快照、建议、数据导出、篮子对比） |
+| `backend/app/custom/fund_desk_dsh.py` | dsh 内核驱动：`/dsh/status`、`/dsh/run`，调用官方 `@deepseek-ai/dsh` headless + MCP 专家 |
+| `backend/dsh_bridge/fund_experts.py` | 4 位投研专家，各自作为 MCP stdio server 由 dsh 调度 |
+| `backend/scripts/import_market_app_ledger.py` | 把旧账本 JSON 导入基金工作台（生成 `funds.json` 与 `profile.json`） |
+| `frontend/src/custom/fund-desk/` | 前端扩展：导航「基金工作台」，路由 `/fund-desk` |
+| `dsh/`、`.dsh/skills/daily-rebalance/` | dsh 命令行助手、Agent 预设与「每日调仓」技能说明 |
+| `start-fund-desk.ps1` | Windows 一键启动脚本 |
+
+## 启用方式
+
+1. 按上游 README 安装依赖并启动 Tick Stock Panel（后端默认 `:3018`）。
+2. 在 TSP 根目录执行前端构建：`cd frontend && pnpm build`（后端会自动托管 `frontend/dist`）。
+3. 打开界面侧栏「基金工作台」（`/fund-desk`），添加自选基金；点「存档今日快照」落盘当日指数与净值。
+4. 使用 dsh 内核（可选）：需要本机可用的 Node（v22.23+）与 `@deepseek-ai/dsh`（如 `dsh-runtime/` 或全局安装），并配置 `DEEPSEEK_API_KEY`（`~/.dsh/.credentials.yaml` 或环境变量）。可用环境变量 `DSH_BIN` / `DSH_NODE` 指定路径。
+
+## 数据与目录
+
+运行时数据全部写入 `data/fund_desk/`（已被 `.gitignore` 忽略，不入库）：
+
+- `funds.json`：自选基金（含 `basket` 篮子字段）
+- `profile.json`：现金、目标配比方案、规则、过期纪律等（可选；没有则按纯持仓口径计算）
+- `nav_history/`：本地净值历史缓存
+- `snapshots.json`：每日快照
+- `advices.json`、`dsh_runs.json`：调仓建议与 dsh 内核运行记录
+
+`dsh_home/` 是本机 dsh 会话与任务文本目录，同样不入库。
+
+## 接口
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/api/custom/fund-desk/health` | 健康检查 |
+| GET | `/api/custom/fund-desk/indices` | 8 大指数实时行情与近几日收盘 |
+| GET | `/api/custom/fund-desk/funds` | 自选基金 + 汇总 + 篮子对比 + profile |
+| POST | `/api/custom/fund-desk/funds` | 新增或更新自选（code/name/shares/cost/note） |
+| POST | `/api/custom/fund-desk/funds/delete` | 删除自选 |
+| GET | `/api/custom/fund-desk/search?q=` | 基金搜索（东财） |
+| GET | `/api/custom/fund-desk/history?code=&size=` | 基金历史净值 |
+| POST | `/api/custom/fund-desk/snapshot` | 存档当日快照 |
+| GET | `/api/custom/fund-desk/snapshots` 与 `/snapshots/{day}` | 快照列表 / 详情 |
+| GET/POST | `/api/custom/fund-desk/advices` | 建议查询 / 手动写入 |
+| POST | `/api/custom/fund-desk/advices/delete` | 删除建议 |
+| GET | `/api/custom/fund-desk/export/daily` | 给 Agent 的一站式数据包（含 baskets/profile/recent_advices） |
+| GET | `/api/custom/fund-desk/dsh/status` | dsh 内核与专家就绪状态 |
+| POST | `/api/custom/fund-desk/dsh/run` | 运行 dsh 内核（`{question, experts, save_advice}`） |
+| GET | `/api/custom/fund-desk/dsh/runs` | 运行历史 |
+
+接口沿用 TSP 的会话鉴权（`POST /api/auth/login` 写 HttpOnly Cookie），命令行可用 `dsh/fd.ps1`。
+
+## 与上游的关系
+
+本仓库以上游 `tick-stock-panel` 为基础做增量扩展，上游原有功能未做破坏性改动；上游代码版权与 MIT 许可见 `LICENSE`。

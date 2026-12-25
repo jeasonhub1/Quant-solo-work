@@ -37,6 +37,11 @@ interface KlinePoint {
   date: string; open: number; close: number; high: number; low: number
   volume: number; amount?: number | null; pct?: number | null; turnover?: number | null; live?: boolean
 }
+interface MinutePoint {
+  t: string; price: number; avg: number | null; vol: number; amount: number; pct: number | null; cum_vol?: number; cum_amount?: number
+}
+interface IntradayDay { date: string; is_today: boolean; prev_close: number | null; points: MinutePoint[] }
+interface IntradayData { code: string; name: string | null; src: string; days: IntradayDay[]; realtime: KlineRealtime | null }
 interface KlineRealtime {
   price: number | null; prev_close: number | null; open: number | null; high: number | null; low: number | null
   change: number | null; pct: number | null; volume?: number | null; amount_wan: number | null; turnover: number | null
@@ -240,6 +245,141 @@ function KlineChart({ points, days }: { points: KlinePoint[]; days: number }) {
   return <div ref={boxRef} className="h-[330px] w-full" />
 }
 
+const INTRADAY_SLOTS: string[] = (() => {
+  const out: string[] = []
+  const push = (h0: number, m0: number, h1: number, m1: number) => {
+    for (let m = h0 * 60 + m0; m <= h1 * 60 + m1; m++) out.push(`${String(Math.floor(m / 60)).padStart(2, '0')}:${String(m % 60).padStart(2, '0')}`)
+  }
+  push(9, 30, 11, 30)
+  push(13, 0, 15, 30)
+  return out
+})()
+
+/** 当日分时面板图：mode=line 分时（1分钟价格+均价+分钟量），mode=m5 由1分钟聚合的5分钟K线 */
+function IntradayChart({ points, prevClose, mode }: { points: MinutePoint[]; prevClose: number | null; mode: 'line' | 'm5' }) {
+  const boxRef = useRef<HTMLDivElement | null>(null)
+  const chartRef = useRef<echarts.ECharts | null>(null)
+  useEffect(() => {
+    const el = boxRef.current
+    if (!el) return
+    if (!chartRef.current) chartRef.current = echarts.init(el)
+    const ch = chartRef.current
+    if (!points.length) { ch.clear(); return }
+    const UP = '#f04438', DOWN = '#12b76a', GRID = 'rgba(138,148,166,0.14)', MUTED = '#8a94a6', AVG = '#f59e0b'
+    const pc = prevClose || points[0].price
+    const byT: Record<string, MinutePoint> = {}
+    for (const p of points) byT[p.t] = p
+    const slots = INTRADAY_SLOTS.filter(t => byT[t] || t >= points[0].t && t <= points[points.length - 1].t)
+    const axisT = slots.length ? slots : points.map(p => p.t)
+    const priceCol = (points[points.length - 1].price >= pc) ? UP : DOWN
+    if (mode === 'line') {
+      const price = axisT.map(t => byT[t]?.price ?? null)
+      const avg = axisT.map(t => byT[t]?.avg ?? null)
+      const vol = axisT.map(t => byT[t]?.vol ?? null)
+      let dev = 0
+      for (const p of points) { dev = Math.max(dev, Math.abs(p.price - pc), Math.abs((p.avg ?? p.price) - pc)) }
+      dev = dev > 0 ? dev * 1.08 : pc * 0.01
+      const yMin = +(pc - dev).toFixed(4), yMax = +(pc + dev).toFixed(4)
+      ch.setOption({
+        animation: false, backgroundColor: 'transparent',
+        legend: { top: 0, left: 4, itemWidth: 14, itemHeight: 8, textStyle: { color: MUTED, fontSize: 10 }, data: ['价格', '均价'] },
+        tooltip: {
+          trigger: 'axis', axisPointer: { type: 'cross' }, backgroundColor: 'rgba(20,22,28,0.94)', borderColor: '#333a46', textStyle: { color: '#e5e7eb', fontSize: 11 },
+          formatter: (ps: any) => {
+            const arr = Array.isArray(ps) ? ps : [ps]
+            const k = arr.find((x: any) => x.seriesName === '价格')
+            if (!k) return ''
+            const p = byT[k.axisValue]
+            if (!p) return `<b>${k.axisValue}</b><br/>无成交`
+            const col = p.price >= pc ? UP : DOWN
+            const pctTxt = `${p.pct == null ? '—' : `${p.pct > 0 ? '+' : ''}${p.pct.toFixed(2)}%`}`
+            return [
+              `<b>${p.t}</b>`,
+              `价 <span style="color:${col}">${p.price.toFixed(3)}</span>　涨跌 <span style="color:${col}">${pctTxt}</span>`,
+              `均价 ${p.avg == null ? '—' : p.avg.toFixed(4)}`,
+              `分钟量 ${(p.vol / 10000).toFixed(2)}万手　额 ${(p.amount / 1e4).toFixed(0)}万`,
+              `累计 ${(Number(p.cum_vol || 0) / 10000).toFixed(2)}万手 / ${(Number(p.cum_amount || 0) / 1e8).toFixed(2)}亿`,
+            ].join('<br/>')
+          },
+        },
+        axisPointer: { link: [{ xAxisIndex: 'all' }] },
+        grid: [{ left: 54, right: 54, top: 26, height: '56%' }, { left: 54, right: 54, top: '71%', height: '19%' }],
+        xAxis: [
+          { type: 'category', data: axisT, boundaryGap: false, axisLine: { lineStyle: { color: GRID } }, axisTick: { show: false }, axisLabel: { color: MUTED, fontSize: 10, interval: (_i: number, v: string) => v === '09:30' || v === '10:30' || v === '11:30' || v === '13:00' || v === '14:00' || v === '15:00' || v === '15:30' } },
+          { type: 'category', gridIndex: 1, data: axisT, boundaryGap: false, axisLine: { lineStyle: { color: GRID } }, axisTick: { show: false }, axisLabel: { show: false } },
+        ],
+        yAxis: [
+          { min: yMin, max: yMax, position: 'left', axisLabel: { color: MUTED, fontSize: 10, formatter: (v: number) => v.toFixed(3) }, splitLine: { lineStyle: { color: GRID } }, axisLine: { show: false } },
+          { min: yMin, max: yMax, position: 'right', axisLabel: { color: (v: any) => Number(v) >= pc ? UP : DOWN, fontSize: 10, formatter: (v: number) => `${(((v - pc) / pc) * 100).toFixed(2)}%` }, splitLine: { show: false }, axisLine: { show: false } },
+          { scale: true, gridIndex: 1, position: 'left', axisLabel: { show: false }, splitLine: { show: false }, axisLine: { show: false } },
+        ],
+        series: [
+          {
+            name: '价格', type: 'line', data: price, showSymbol: false, connectNulls: false, lineStyle: { width: 1.6, color: priceCol },
+            areaStyle: { color: priceCol === UP ? 'rgba(240,68,56,0.10)' : 'rgba(18,183,106,0.10)' },
+            markLine: { symbol: 'none', silent: true, label: { show: true, position: 'insideEndTop', color: MUTED, fontSize: 10, formatter: `昨收 ${pc.toFixed(3)}` }, lineStyle: { color: 'rgba(138,148,166,0.7)', type: 'dashed', width: 1 }, data: [{ yAxis: pc }] },
+          },
+          { name: '均价', type: 'line', data: avg, showSymbol: false, connectNulls: true, lineStyle: { width: 1.3, color: AVG } },
+          {
+            name: '分钟量', type: 'bar', xAxisIndex: 1, yAxisIndex: 2, data: vol.map((v, i) => {
+              const p = byT[axisT[i]]
+              const prev = i > 0 ? (byT[axisT[i - 1]]?.price ?? pc) : pc
+              return { value: v, itemStyle: { color: p && p.price >= prev ? 'rgba(240,68,56,0.6)' : 'rgba(18,183,106,0.6)' } }
+            }),
+          },
+        ],
+      }, true)
+    } else {
+      // 5 分钟 K 线：按顺序每 5 个分钟点聚合成一根（09:31–09:35 → 09:35 等）
+      const bars: { t: string; o: number; c: number; h: number; l: number; v: number; a: number }[] = []
+      for (let i = 0; i < points.length; i += 5) {
+        const g = points.slice(i, i + 5)
+        const prices = g.map(x => x.price)
+        bars.push({ t: g[g.length - 1].t, o: g[0].price, c: g[g.length - 1].price, h: Math.max(...prices), l: Math.min(...prices), v: g.reduce((s, x) => s + x.vol, 0), a: g.reduce((s, x) => s + x.amount, 0) })
+      }
+      const bmap: Record<string, typeof bars[number]> = {}
+      for (const b of bars) bmap[b.t] = b
+      const times = bars.map(b => b.t)
+      ch.setOption({
+        animation: false, backgroundColor: 'transparent',
+        tooltip: {
+          trigger: 'axis', axisPointer: { type: 'cross' }, backgroundColor: 'rgba(20,22,28,0.94)', borderColor: '#333a46', textStyle: { color: '#e5e7eb', fontSize: 11 },
+          formatter: (ps: any) => {
+            const arr = Array.isArray(ps) ? ps : [ps]
+            const k = arr.find((x: any) => x.seriesType === 'candlestick')
+            if (!k) return ''
+            const b = bmap[times[k.dataIndex]]
+            const col = b.c >= b.o ? UP : DOWN
+            const pct = ((b.c - pc) / pc) * 100
+            return [`<b>${b.t}（5分钟）</b>`, `开 ${b.o.toFixed(3)}　收 <span style="color:${col}">${b.c.toFixed(3)}</span>`, `高 ${b.h.toFixed(3)}　低 ${b.l.toFixed(3)}`, `涨跌 <span style="color:${col}">${pct > 0 ? '+' : ''}${pct.toFixed(2)}%</span>（较昨收 ${pc.toFixed(3)}）`, `成交量 ${(b.v / 10000).toFixed(2)}万手　额 ${(b.a / 1e4).toFixed(0)}万`].join('<br/>')
+          },
+        },
+        axisPointer: { link: [{ xAxisIndex: 'all' }] },
+        grid: [{ left: 54, right: 20, top: 20, height: '60%' }, { left: 54, right: 20, top: '74%', height: '16%' }],
+        xAxis: [
+          { type: 'category', data: times, boundaryGap: true, axisLine: { lineStyle: { color: GRID } }, axisTick: { show: false }, axisLabel: { color: MUTED, fontSize: 10, interval: (_i: number, v: string) => v === '09:35' || v === '10:30' || v === '11:30' || v === '13:05' || v === '14:00' || v === '15:00' || v === '15:30' } },
+          { type: 'category', gridIndex: 1, data: times, boundaryGap: true, axisLine: { lineStyle: { color: GRID } }, axisTick: { show: false }, axisLabel: { show: false } },
+        ],
+        yAxis: [
+          { scale: true, position: 'left', axisLabel: { color: MUTED, fontSize: 10, formatter: (v: number) => v.toFixed(3) }, splitLine: { lineStyle: { color: GRID } }, axisLine: { show: false } },
+          { scale: true, gridIndex: 1, axisLabel: { show: false }, splitLine: { show: false }, axisLine: { show: false } },
+        ],
+        series: [
+          { name: '5分钟K', type: 'candlestick', data: bars.map(b => [b.o, b.c, b.l, b.h]), itemStyle: { color: UP, color0: DOWN, borderColor: UP, borderColor0: DOWN },
+            markLine: { symbol: 'none', silent: true, label: { show: true, position: 'insideEndTop', color: MUTED, fontSize: 10, formatter: `昨收 ${pc.toFixed(3)}` }, lineStyle: { color: 'rgba(138,148,166,0.7)', type: 'dashed', width: 1 }, data: [{ yAxis: pc }] } },
+          { name: '成交量', type: 'bar', xAxisIndex: 1, yAxisIndex: 1, data: bars.map(b => ({ value: b.v, itemStyle: { color: b.c >= b.o ? 'rgba(240,68,56,0.55)' : 'rgba(18,183,106,0.55)' } })) },
+        ],
+      }, true)
+    }
+  }, [points, prevClose, mode])
+  useEffect(() => {
+    const onResize = () => chartRef.current?.resize()
+    window.addEventListener('resize', onResize)
+    return () => { window.removeEventListener('resize', onResize); chartRef.current?.dispose(); chartRef.current = null }
+  }, [])
+  return <div ref={boxRef} className="h-[360px] w-full" />
+}
+
 /** 极简 Markdown 渲染：标题 / 列表 / 加粗 / 表格行，其余按段落展示 */
 function MdLite({ text }: { text: string }) {
   const lines = text.split(/\r?\n/)
@@ -293,7 +433,13 @@ export function FundDesk() {
   const [history, setHistory] = useState<NavPoint[]>([])
   const [histMeta, setHistMeta] = useState('')
   const [range, setRange] = useState(90)
-  const [chartTab, setChartTab] = useState<'nav' | 'kline'>('nav')
+  const [chartTab, setChartTab] = useState<'nav' | 'intraday' | 'kline'>('nav')
+  const [intraday, setIntraday] = useState<IntradayData | null>(null)
+  const [intradayLoading, setIntradayLoading] = useState(false)
+  const [intradayErr, setIntradayErr] = useState('')
+  const [intradayDay, setIntradayDay] = useState(0)
+  const [intradayMode, setIntradayMode] = useState<'line' | 'm5'>('line')
+  const [intradayAt, setIntradayAt] = useState('')
   const [etfMap, setEtfMap] = useState<Record<string, EtfMapItem>>({})
   const [kline, setKline] = useState<{ code: string; name: string; klines: KlinePoint[] } | null>(null)
   const [klineLoading, setKlineLoading] = useState(false)
@@ -429,21 +575,36 @@ export function FundDesk() {
     } finally { if (!silent) setKlineLoading(false) }
   }, [])
 
-  // 场内K线页签：交易时段（9:25–11:32 / 13:00–15:02）每 20 秒静默刷新当前 ETF 实时行情与今日K线
+  const fetchIntraday = useCallback(async (etfCode: string, silent = false) => {
+    if (!etfCode) { setIntraday(null); setIntradayErr(''); return }
+    if (!silent) { setIntradayLoading(true); setIntradayErr('') }
+    try {
+      const j = await req<IntradayData>(`/intraday?code=${etfCode}&days=5`)
+      setIntraday(j)
+      setIntradayAt(new Date().toLocaleTimeString('zh-CN', { hour12: false }))
+    } catch (e: any) {
+      if (!silent) { setIntraday(null); setIntradayErr(e?.message || '分时加载失败') }
+    } finally { if (!silent) setIntradayLoading(false) }
+  }, [])
+
+  const isTradingTime = () => {
+    const d = new Date(); const wd = d.getDay(); const hm = d.getHours() * 100 + d.getMinutes()
+    return wd >= 1 && wd <= 5 && ((hm >= 925 && hm <= 1132) || (hm >= 1300 && hm <= 1502))
+  }
+
+  // 场内K线 / 当日分时页签：交易时段（9:25–11:32 / 13:00–15:02）每 20 秒静默刷新当前 ETF 实时数据
   useEffect(() => {
-    if (chartTab !== 'kline') return
+    if (chartTab !== 'kline' && chartTab !== 'intraday') return
     const cur = funds.find(f => f.code === activeCode)
     const etfCode = cur ? etfMap[cur.code]?.etf_code : ''
     if (!etfCode) return
     const timer = window.setInterval(() => {
-      const d = new Date()
-      const wd = d.getDay()
-      const hm = d.getHours() * 100 + d.getMinutes()
-      const trading = wd >= 1 && wd <= 5 && ((hm >= 925 && hm <= 1132) || (hm >= 1300 && hm <= 1502))
-      if (trading) void fetchKline(etfCode, true)
+      if (!isTradingTime()) return
+      if (chartTab === 'kline') void fetchKline(etfCode, true)
+      else void fetchIntraday(etfCode, true)
     }, 20000)
     return () => window.clearInterval(timer)
-  }, [chartTab, activeCode, funds, etfMap, fetchKline])
+  }, [chartTab, activeCode, funds, etfMap, fetchKline, fetchIntraday])
 
   const runAiAdvice = useCallback(async () => {
     const cur = funds.find(f => f.code === activeCode) || null
@@ -526,8 +687,10 @@ export function FundDesk() {
     if (!m[code]) m = await loadEtfMap()
     const etf = m[code]?.etf_code || ''
     setMapInput(etf)
+    setIntradayDay(0)
+    void fetchIntraday(etf)
     await fetchKline(etf)
-  }, [etfMap, loadEtfMap, fetchKline])
+  }, [etfMap, loadEtfMap, fetchKline, fetchIntraday])
 
   const saveEtfMap = async (etfCode: string) => {
     if (!activeCode) return
@@ -537,6 +700,8 @@ export function FundDesk() {
       const m = await loadEtfMap(true)
       const next = m[activeCode]?.etf_code || ''
       setMapInput(next)
+      setIntradayDay(0)
+      void fetchIntraday(next)
       await fetchKline(next)
     } catch (e: any) { toast(`设置失败：${e.message}`) }
   }
@@ -872,12 +1037,12 @@ export function FundDesk() {
             <section className="rounded-card border border-border bg-surface p-4">
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                 <div>
-                  <div className="text-sm font-semibold">{activeFund ? `${activeFund.name} · ${chartTab === 'kline' ? '对应场内 ETF 日K线' : '单位净值走势'}` : '基金走势'}</div>
-                  <div className="text-[11px] text-muted">{activeFund ? (chartTab === 'kline' ? '前复权日K · MA5/10/20 · 成交量 · 盘中含今日实时K线（场内参考，非场外净值）' : histMeta) : '点击上表任意一行查看'}</div>
+                  <div className="text-sm font-semibold">{activeFund ? `${activeFund.name} · ${chartTab === 'kline' ? '对应场内 ETF 日K线' : chartTab === 'intraday' ? '对应场内 ETF 当日分时' : '单位净值走势'}` : '基金走势'}</div>
+                  <div className="text-[11px] text-muted">{activeFund ? (chartTab === 'kline' ? '前复权日K · MA5/10/20 · 成交量 · 盘中含今日实时K线（场内参考，非场外净值）' : chartTab === 'intraday' ? '当日 1 分钟分时 · 价格/均价 · 分钟成交量 · 可切 5 分钟 K 线 · 可回看近 5 个交易日（场内参考，非场外净值）' : histMeta) : '点击上表任意一行查看'}</div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <div className="inline-flex overflow-hidden rounded-btn border border-border">
-                    {[{ k: 'nav' as const, l: '场外净值' }, { k: 'kline' as const, l: '场内K线' }].map(t => (
+                    {[{ k: 'nav' as const, l: '场外净值' }, { k: 'intraday' as const, l: '当日分时' }, { k: 'kline' as const, l: '场内K线' }].map(t => (
                       <button key={t.k} onClick={() => setChartTab(t.k)} className={cn('px-2.5 py-1 text-[11px]', chartTab === t.k ? 'bg-accent text-white' : 'text-secondary hover:bg-elevated')}>{t.l}</button>
                     ))}
                   </div>
@@ -889,14 +1054,84 @@ export function FundDesk() {
                       title="根据当前实时行情 + 日K量价 + 技术指标，由 dsh 内核从股票技术层面给建议（仅供参考）"
                     >{aiAdv?.status === 'running' ? 'AI 分析中…' : '✦ AI 技术建议'}</button>
                   )}
-                  <div className="inline-flex overflow-hidden rounded-btn border border-border">
+                  {chartTab !== 'intraday' && <div className="inline-flex overflow-hidden rounded-btn border border-border">
                     {[{ n: 30, l: '近1月' }, { n: 90, l: '近3月' }, { n: 180, l: '近半年' }, { n: 365, l: '近1年' }].map(r => (
                       <button key={r.n} onClick={() => setRange(r.n)} className={cn('px-2.5 py-1 text-[11px]', range === r.n ? 'bg-accent text-white' : 'text-secondary hover:bg-elevated')}>{r.l}</button>
                     ))}
-                  </div>
+                  </div>}
                 </div>
               </div>
               {chartTab === 'nav' && <NavChart points={visibleHistory} cost={activeFund?.cost || 0} />}
+              {chartTab === 'intraday' && (
+                activeFund ? (() => {
+                  const mp = etfMap[activeFund.code]
+                  if (!mp?.etf_code) return <div className="py-14 text-center text-xs text-muted">未匹配场内参考 ETF：请先在「场内K线」页签填一个 ETF 代码（如 510310、515180）作为分时参考。</div>
+                  const days = intraday?.days || []
+                  const sel = days[Math.min(intradayDay, Math.max(0, days.length - 1))]
+                  const pts = sel?.points || []
+                  const last = pts[pts.length - 1]
+                  const pc = sel?.prev_close ?? null
+                  const rt = sel?.is_today ? intraday?.realtime : null
+                  const hi = pts.length ? Math.max(...pts.map(p => p.price)) : null
+                  const lo = pts.length ? Math.min(...pts.map(p => p.price)) : null
+                  const cumVol = last?.cum_vol ?? null
+                  const cumAmt = last?.cum_amount ?? null
+                  const amp = pc && hi != null && lo != null ? ((hi - lo) / pc) * 100 : null
+                  const pctLast = last && pc ? ((last.price - pc) / pc) * 100 : null
+                  const cells: [string, string, string][] = [
+                    ['现价', last ? fmt(last.price, 3) : '—', last && pc ? upDown(last.price - pc) : ''],
+                    ['涨跌幅', pctLast == null ? '—' : `${sign(pctLast)}%`, upDown(pctLast)],
+                    ['均价', last?.avg == null ? '—' : fmt(last.avg, 4), ''],
+                    ['今开', fmt(rt?.open || pts[0]?.price || null, 3), ''],
+                    ['最高', fmt(hi, 3), 'text-rose-400'],
+                    ['最低', fmt(lo, 3), 'text-emerald-500'],
+                    ['昨收', fmt(pc, 3), ''],
+                    ['振幅', amp == null ? '—' : `${fmt(amp, 2)}%`, ''],
+                    ['成交量', cumVol == null ? '—' : `${fmt(cumVol / 10000, 2)}万手`, ''],
+                    ['成交额', cumAmt == null ? '—' : `${fmt(cumAmt / 1e8, 2)}亿`, ''],
+                    ['换手', rt?.turnover ? `${fmt(rt.turnover, 2)}%` : '—', ''],
+                    ['时间', rt?.raw_time ? `${String(rt.raw_time).slice(8, 10)}:${String(rt.raw_time).slice(10, 12)}:${String(rt.raw_time).slice(12, 14)}` : (last?.t || '—'), ''],
+                  ]
+                  return (
+                    <>
+                      <div className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px]">
+                        <span className="text-muted">对应场内参考：</span>
+                        <b className="text-foreground">{mp.etf_name || intraday?.name || ''} <span className="font-mono">{mp.etf_code}</span></b>
+                        {sel && <span className={cn('rounded px-1.5 py-0.5 text-[10px]', sel.is_today ? 'bg-amber-500/15 text-amber-400' : 'bg-elevated text-muted')}>{sel.is_today ? `今日 ${sel.date}` : `${sel.date}（历史）`}</span>}
+                        <span className="ml-auto flex items-center gap-1">
+                          {days.map((d, i) => (
+                            <button key={d.date} onClick={() => setIntradayDay(i)} className={cn('rounded-btn border px-1.5 py-0.5 text-[10.5px]', i === Math.min(intradayDay, Math.max(0, days.length - 1)) ? 'border-accent/60 bg-accent/15 text-accent' : 'border-border text-muted hover:border-accent/40')}>{d.is_today ? '今日' : d.date.slice(5)}</button>
+                          ))}
+                        </span>
+                        <span className="inline-flex overflow-hidden rounded-btn border border-border">
+                          {[{ k: 'line' as const, l: '分时' }, { k: 'm5' as const, l: '5分钟K' }].map(t => (
+                            <button key={t.k} onClick={() => setIntradayMode(t.k)} className={cn('px-2 py-0.5 text-[10.5px]', intradayMode === t.k ? 'bg-accent text-white' : 'text-secondary hover:bg-elevated')}>{t.l}</button>
+                          ))}
+                        </span>
+                        <button onClick={() => void fetchIntraday(mp.etf_code)} className="rounded border border-border px-1.5 py-0.5 text-[10.5px] text-muted hover:border-accent/40 hover:text-accent">刷新</button>
+                      </div>
+                      <div className="mb-2 grid grid-cols-3 gap-1.5 sm:grid-cols-6 xl:grid-cols-12">
+                        {cells.map(c => (
+                          <div key={c[0]} className="rounded-btn border border-border bg-base/40 px-2 py-1">
+                            <div className="text-[10px] text-muted">{c[0]}</div>
+                            <div className={cn('font-mono text-[12.5px] font-semibold text-foreground', c[2])}>{c[1]}</div>
+                          </div>
+                        ))}
+                      </div>
+                      {intradayLoading && <div className="py-14 text-center text-xs text-muted">分时加载中…</div>}
+                      {!intradayLoading && intradayErr && <div className="py-14 text-center text-xs text-bear">{intradayErr}</div>}
+                      {!intradayLoading && !intradayErr && pts.length > 0 && <IntradayChart points={pts} prevClose={pc} mode={intradayMode} />}
+                      {!intradayLoading && !intradayErr && pts.length === 0 && !intraday && <div className="py-14 text-center text-xs text-muted">暂无分时数据</div>}
+                      {pts.length > 0 && (
+                        <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-muted">
+                          <span>{intradayMode === 'line' ? '1 分钟分时：红线为价格、橙线为均价、灰虚线为昨收；下方为每分钟成交量。' : '5 分钟 K 线：由当日 1 分钟数据聚合（开/高/低/收/量）。'} 数据：腾讯分时{intradayAt ? ` · 拉取 ${intradayAt}` : ''} · 交易时段每20秒自动刷新</span>
+                          <span>场内参考，非场外净值；分时与5分钟K来自免费行情，可能有 1 分钟左右延迟，仅供参考不构成投资建议</span>
+                        </div>
+                      )}
+                    </>
+                  )
+                })() : <div className="py-14 text-center text-xs text-muted">点击上表任意一行查看</div>
+              )}
               {chartTab === 'kline' && (
                 activeFund ? (() => {
                   const mp = etfMap[activeFund.code]

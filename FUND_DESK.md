@@ -150,3 +150,10 @@
 - `POST /api/custom/fund-desk/kline/advice {code, fund_code, fund_name}`：异步任务（202 → `job_id`），`GET /api/custom/fund-desk/kline/advice/{job_id}` 轮询（status: running/ok/error）。内部把实时行情 + 技术指标 + 最近 25 根日K（含成交量/成交额）拼成事实清单，调用 dsh 内核 headless（`stock_desk._run_dsh_text`）输出固定结构：技术结论 / 趋势与均线 / 动能 / 量能 / 关键位与情景 / 风险与观察点 / 对场外基金的操作参考；完成后写入 `advices.json`（agent=技术分析 Agent，status=pending，可在「Agent 建议」里标记采纳/忽略）。红线：只用给定数据、不下单、不承诺收益、结尾注明仅供参考。
 - `market_data.fetch_quotes` 增加 `volume`（手）字段。`compute_tech` 的 `vol_ratio5` 为「当日量 / 前 5 日均量」。
 - 前端 `fund-desk/Page.tsx`：场内K线页签标题栏新增「✦ AI 技术建议」按钮；实时行情条显示现价/涨跌/今开/最高/最低/昨收/成交量/成交额/换手/拉取时间与状态；K线图最后一根实时 bar 标黄点「实时」，tooltip 增加成交量（万手）与成交额；技术 chips 使用含实时 bar 的 `tech`。
+
+## 当日分时面板：1 分钟分时 / 5 分钟 K（2026-12-25）
+
+- `GET /api/custom/fund-desk/intraday?code=<etf>&days=5`：腾讯 5 日分时接口（`web.ifzq.gtimg.cn/appstock/app/day/query`），返回最近 5 个交易日（最新在前）的 1 分钟数据 `days:[{date,is_today,prev_close,points:[{t:"09:31",price,avg,vol,amount,cum_vol,cum_amount,pct}]}]` 与实时行情 `realtime`。`vol` 为每分钟成交量（手，累计差分），`amount` 为每分钟成交额（元），`avg` = 累计成交额 /(累计成交量×100)。数据含午休跳过与 15:00–15:30 盘后行（按接口原样保留）。
+- 前端场内参考图区域新增页签「当日分时」：12 格当日面板卡（现价/涨跌幅/均价/今开/最高/最低/昨收/振幅/成交量/成交额/换手/时间）+ 面板图。可在「分时」（1 分钟价格线+均价线+昨收虚线+分钟量柱，右轴为较昨收涨跌%）与「5分钟K」（由当日 1 分钟聚合的开高低收+量，前复权无关）间切换；支持回看近 5 个交易日（今日 / 12-24 …）。交易时段每 20 秒静默刷新。
+- 分钟线可得性：免费源里腾讯 1 分钟分时/5 日分时稳定可用（东财 push2his 当前对本项目断连/返回空）；5 分钟 K 由 1 分钟聚合，精度足够看日内量价。**1 分钟是免费源能做到的最细粒度**，更细（tick/秒级）需要 Level-1 付费源或券商行情。
+- 分时的「最高/最低」取每分钟成交价极值，与日 K 的整日最高/最低（含瞬时成交）可能有 1 分钱级差异，属口径差异。

@@ -974,6 +974,63 @@ def fetch_kline_live(code: str, days: int = 120, fqt: int = 1) -> dict:
     return data
 
 
+def fetch_intraday(code: str, days: int = 5) -> dict:
+    """当日分时（1分钟）数据：腾讯 5 日分时接口，返回最近 days 个交易日（最新在前）的 1 分钟价/均价/分钟量额/涨跌幅，并附带实时行情。"""
+    sym = _exchange_symbol(code)
+    if not sym:
+        raise ValueError("代码需为 6 位场内 ETF/LOF 代码")
+    raw = MD.http_get(f"https://web.ifzq.gtimg.cn/appstock/app/day/query?code={sym}", timeout=15)
+    j = json.loads(raw)
+    node = ((j.get("data") or {}).get(sym)) or {}
+    today = _today()
+    out_days: list[dict] = []
+    for d in (node.get("data") or [])[: max(1, days)]:
+        ds = str(d.get("date") or "")
+        date = f"{ds[:4]}-{ds[4:6]}-{ds[6:8]}" if len(ds) == 8 else ds
+        try:
+            prec = float(d.get("prec") or 0) or None
+        except Exception:  # noqa: BLE001
+            prec = None
+        pts: list[dict] = []
+        pv = 0.0
+        pa = 0.0
+        for line in (d.get("data") or []):
+            f = str(line).split()
+            if len(f) < 4:
+                continue
+            try:
+                t, price, cv, ca = f[0], float(f[1]), float(f[2]), float(f[3])
+            except Exception:  # noqa: BLE001
+                continue
+            vol = max(0.0, cv - pv)
+            amt = max(0.0, ca - pa)
+            pv, pa = cv, ca
+            pts.append({
+                "t": f"{t[:2]}:{t[2:4]}", "price": price,
+                "avg": round(ca / (cv * 100), 4) if cv > 0 and ca > 0 else None,
+                "vol": round(vol, 1), "amount": round(amt, 2), "cum_vol": round(cv, 1), "cum_amount": round(ca, 2),
+                "pct": round((price / prec - 1) * 100, 2) if prec else None,
+            })
+        if pts:
+            out_days.append({"date": date, "is_today": date == today, "prev_close": prec, "points": pts})
+    if not out_days:
+        raise ValueError("没有取到分时数据（可能非交易时段或代码不支持）")
+    quote = None
+    try:
+        q = fetch_quotes([sym]).get(sym)
+        if q:
+            quote = {k: q.get(k) for k in ("price", "prev_close", "open", "high", "low", "change", "pct", "volume", "amount_wan", "turnover", "time", "raw_time", "src")}
+    except Exception:  # noqa: BLE001
+        quote = None
+    name = (quote or {}).get("name") or None
+    if not name:
+        try:
+            name = fetch_kline(code, 5, 1).get("name")
+        except Exception:  # noqa: BLE001
+            name = None
+    return {"code": code, "name": name, "src": "tencent", "days": out_days, "realtime": quote}
+
+
 _ADV_JOBS: dict[str, dict] = {}
 _ADV_LOCK = threading.Lock()
 
@@ -1310,6 +1367,16 @@ def setup(registrar: BackendExtensionRegistrar) -> None:
             return JSONResponse({"ok": False, "error": f"K线获取失败: {e}"}, status_code=502)
         if not data["klines"]:
             return JSONResponse({"ok": False, "error": "没有取到K线（代码可能不是场内 ETF/LOF）"}, status_code=404)
+        return JSONResponse({"ok": True, **data})
+
+    @router.get("/intraday")
+    def intraday(code: str = Query(""), days: int = Query(5)) -> JSONResponse:
+        try:
+            data = fetch_intraday(code, days)
+        except ValueError as e:
+            return JSONResponse({"ok": False, "error": str(e)}, status_code=404)
+        except Exception as e:  # noqa: BLE001
+            return JSONResponse({"ok": False, "error": f"分时获取失败: {e}"}, status_code=502)
         return JSONResponse({"ok": True, **data})
 
     @router.post("/kline/advice")

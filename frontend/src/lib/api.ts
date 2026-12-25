@@ -4227,7 +4227,7 @@ export const api = {
     )
   },
 
-  backtestStatus: () => request<{ available: boolean }>('/api/backtest/status'),
+  backtestStatus: () => request<{ available: boolean; freshness?: { stale: boolean; latest: string | null; rows: number; expected: string; lag_trading_days: number | null; checked_at: string; message: string } }>('/api/backtest/status'),
 
   /** 策略/因子候选 (回测报告的持久化摘要, 模拟盘对比用) */
   backtestCandidates: () =>

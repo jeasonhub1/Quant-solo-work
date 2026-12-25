@@ -190,3 +190,22 @@
 - 情报站定位收窄为「介绍 + 收藏」：页面去掉「已采纳」状态/按钮（状态只剩 待看/已忽略，筛选：全部/未忽略/已忽略），不会自动采纳、不自动生成或启用策略。
 - 果仁列表接口不带正文，`_guorn_detail_brief` 进帖子详情页取 `<div class="post-content">` 前 220 字作为简介；聚宽用接口返回的 content 摘要；GitHub 用仓库 description。
 - `_merge` 增加清理：过滤 GitHub 带推广链接/空描述的垃圾仓库；同一来源同标题同一分钟（源站重复帖）去重并合并收藏标记。实测清洗后库内 81 条（聚宽 44 / 果仁 16 / GitHub 21），果仁条目均有简介。
+
+
+## 日K缺口修复与回测前数据新鲜度检查（2026-12-25）
+
+- 背景：2026-12-24 日K只落了 000768.SZ 一条（免费档交易日历不可用 → 完整性报告把 12-24 标为 `unconfirmed/repairable:false`，`/api/data/integrity/repair` 无可修复项；`/api/pipeline/run` 不带 override 也不会回补历史缺口）。
+- 修复脚本 `backend/scripts/repair_daily_gap.py --date 2026-12-24`：直连 `daily_pipeline.run_now(repo, capset, override_start_date=该日)`，一次补齐 日K + 除权因子(免费档跳过) + enriched + 指数/ETF。**运行前先停 3018 服务**，避免与实时行情线程同时写 parquet。实测补齐后：`kline_daily` 12-24 = 5573 只（12-23 为 5575）、`kline_daily_enriched` 5573、`kline_index_daily` 12-24 = 598 条；重启后启动完整性自检输出「近 7 个交易日数据完整」。
+- 新鲜度服务 `backend/app/services/data_freshness.py`：`compute(data_dir)` 取 `kline_daily` 最新的“完整分区”（行数 ≥500，避免 1 行的盘中快照分区被当成最新），期望交易日=最近一个已收盘工作日（北京时间 15:30 前视为当日未收盘，周末回退周五）；返回 `stale/latest/rows/expected/lag_trading_days/message`。
+- 回测接入 `backend/app/api/backtest.py`：`GET /api/backtest/status` 增加 `freshness`；`POST /run`、`/factor/run`、`/factor/batch`、`/strategy/run`、`GET /strategy/stream`（非 snapshot）进入计算前 `_guard_daily_freshness`，数据落后时直接 409 并给出补齐命令。
+- 前端 `frontend/src/pages/Backtest.tsx` 顶部新增 `FreshnessBanner`：新鲜时显示「日K数据新鲜度：已更新至 …（N 只）」；过期时显示琥珀色告警条（含落后交易日数与修复提示）。
+
+
+## ETF 动量轮动第一版 EtfRotation（2026-12-25）
+
+- 后端 `backend/app/custom/etf_rotation.py`，前缀 `/api/custom/etf-rotation`：轮动池自动取基金工作台 `etf_map.json` 中已映射的场内 ETF（当前 6 只：515180 红利、518800 黄金、159509 纳指科技、159513 纳指100、510310 沪深300、159327 半导体设备），读不到回退内置 6 只。日K走 `market_data._kline_em(code, 1100, 前复权)`（失败回退 `fetch_kline` 东财→腾讯→新浪），缓存 `data/ext_data/etf_rotation/klines.json`（6 小时），首次回测落在 `last.json`。
+- 策略规则：每 `rebalance_days` 个交易日调仓一次，按过去 `lookback_days` 涨幅横截面排名取前 `top_n` 等权；可选绝对动量（动量为负不买→现金）、趋势过滤（收盘须站上 MA`trend_ma`）；信号 t 日收盘计算、t+1 日收盘成交，调仓按单边佣金+滑点计费；盘中 15:05 前拉到的当日未收盘 K 线一律剔除。基准：沪深300ETF 买入持有 + 6 只等权买入持有。
+- 接口：`GET /overview?auto=1`（返回最近一次回测）、`POST /run`（参数 lookback_days/rebalance_days/top_n/trend_ma/use_abs_momentum/fee_bps/slippage_bps/start_date）、`POST /refresh_data`。
+- 前端 `frontend/src/custom/etf-rotation/{extension.tsx,Page.tsx}`：侧栏「ETF轮动」`/etf-rotation`，含参数表单、策略 vs 基准对比表、ECharts 净值+回撤图、最新信号（入选/未入选）、最近调仓记录。
+- 第一版实测（2024-07-08 ~ 2026-12-24，600 个交易日；默认 L=20、间隔=5、K=2、MA20、动量为负不买、3+3bp）：总收益 **+146.3%**、年化 46.1%、最大回撤 -37.5%、夏普 1.36、卡玛 1.23、日胜率 47.1%、66 次调仓；同期沪深300ETF +25.4%（夏普 0.57、回撤 -22.0%），6 只等权持有 +59.9%（夏普 1.28）。最新信号（12-24 收盘）：买入 159327 半导体设备（20 日 +12.5%）、159513 纳指100（+8.3%）。
+- 参数敏感性实测：L=60/间隔20/K=2 总收益仅 +41.6%（夏普 0.66）；L=20/间隔20/K=2 +74.8%；K=1 +174.2%；MA60 过滤 +64.5%、回撤收窄到 -30.3%；关掉均线与绝对动量 +132.3%、回撤 -27.2%、夏普 1.43。说明收益高度依赖 20 日短动量与近两年黄金/纳指/半导体行情，QDII ETF 溢价与汇率未计入，实盘前需更长样本与样本外验证。

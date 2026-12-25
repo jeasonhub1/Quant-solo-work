@@ -72,10 +72,28 @@ def _guard_server_backtest_range(start: date, end: date):
 # 状态
 # ================================================================
 
+def _guard_daily_freshness(request: Request) -> None:
+    """回测前数据新鲜度检查: 日K最新完整分区落后于最近收盘交易日 → 409 拒绝。"""
+    from app.services import data_freshness
+
+    try:
+        info = data_freshness.compute(settings.data_dir)
+    except Exception:  # noqa: BLE001 — 检查本身异常不阻断回测
+        return
+    if info.get("stale"):
+        raise HTTPException(status_code=409, detail=info["message"])
+
+
 @router.get("/status")
-def status():
-    """前端可用此接口判断回测页是否要灰显。"""
-    return {"available": True}
+def status(request: Request):
+    """前端可用此接口判断回测页是否要灰显; 同时返回日K新鲜度供回测前提示。"""
+    from app.services import data_freshness
+
+    try:
+        fresh = data_freshness.compute(settings.data_dir)
+    except Exception as exc:  # noqa: BLE001
+        fresh = {"stale": False, "message": f"新鲜度检查失败: {exc}"}
+    return {"available": True, "freshness": fresh}
 
 
 # ================================================================
@@ -101,6 +119,7 @@ def run(req: BacktestRequest, request: Request):
     """信号回测 — 现有接口，向后兼容。"""
     repo = request.app.state.repo
     svc = BacktestService(repo)
+    _guard_daily_freshness(request)
     end = req.end or cn_today()
     start = req.start or (end - timedelta(days=365 * 3))
 
@@ -170,6 +189,7 @@ def factor_run(req: FactorBacktestRequest, request: Request):
     end = req.end or cn_today()
     start = _resolve_start(req, end, FACTOR_DEFAULT_DAYS)
     _guard_server_backtest_range(start, end)
+    _guard_daily_freshness(request)
     symbols = req.symbols if req.symbols else None
     if symbols is not None and len(symbols) > FACTOR_MAX_SYMBOLS:
         raise HTTPException(
@@ -233,6 +253,7 @@ def factor_batch(req: FactorBatchRequest, request: Request):
     end = req.end or cn_today()
     start = _resolve_start(req, end, FACTOR_DEFAULT_DAYS)
     _guard_server_backtest_range(start, end)
+    _guard_daily_freshness(request)
     symbols = req.symbols if req.symbols else None
     if symbols is not None and len(symbols) > FACTOR_MAX_SYMBOLS:
         raise HTTPException(
@@ -448,6 +469,7 @@ def strategy_run(req: StrategyBacktestRequest, request: Request):
         start = _etf_minute_start(request, req.strategy_id, end) or start
     _guard_server_backtest_range(start, end)
     if req.snapshot is None:
+        _guard_daily_freshness(request)
         _guard_minute_strategy_backtest(request, req.strategy_id, start, req.asset_type)
 
     if req.position_sizing == "policy":
@@ -781,6 +803,7 @@ async def strategy_stream(
         earliest = request.app.state.repo.earliest_daily_date()
         start_date = earliest or (end_date - timedelta(days=FACTOR_DEFAULT_DAYS))
     if snapshot_ref is None:
+        _guard_daily_freshness(request)
         _guard_minute_strategy_backtest(request, strategy_id, start_date, asset_type)
 
     # 服务端范围保护

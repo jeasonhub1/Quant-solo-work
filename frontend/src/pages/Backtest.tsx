@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
-import { ArrowLeft, BookmarkCheck, FlaskConical, Info, ShieldCheck } from 'lucide-react'
+import { ArrowLeft, BookmarkCheck, FlaskConical, Info, ShieldCheck, AlertTriangle, Database } from 'lucide-react'
 import { PageHeader } from '@/components/PageHeader'
 import { ResearchCandidatesDialog } from './backtest/ResearchCandidatesDialog'
 import { RobustnessValidation } from './backtest/RobustnessValidation'
@@ -57,6 +57,26 @@ function SnapshotBacktest({ jobId, nodeId }: { jobId: string; nodeId: string }) 
         )}
       </main>
     </div>
+  )
+}
+
+function FreshnessBanner() {
+  const q = useQuery({ queryKey: QK.backtestStatus, queryFn: () => api.backtestStatus(), staleTime: 60_000, retry: false })
+  const f = q.data?.freshness
+  if (!f) return null
+  if (f.stale) {
+    return (
+      <p role="alert" className="mb-2.5 flex items-center gap-2 rounded-btn border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-[11px] leading-4 text-amber-400">
+        <AlertTriangle aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+        <span><strong className="font-medium">回测前数据检查：</strong>{f.message}（数据补齐前回测接口会直接拒绝执行）</span>
+      </p>
+    )
+  }
+  return (
+    <p role="status" className="mb-2.5 flex items-center gap-2 rounded-btn border border-border/50 bg-surface/60 px-3 py-1.5 text-[11px] leading-4 text-muted">
+      <Database aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+      <span>日K数据新鲜度：已更新至 {f.latest}（{f.rows} 只），最近收盘交易日 {f.expected}，检查于 {f.checked_at}</span>
+    </p>
   )
 }
 
@@ -161,6 +181,7 @@ export function Backtest() {
             <strong className="font-medium text-foreground">不代表未来实际收益</strong>，不构成投资建议。
           </span>
         </p>
+        <FreshnessBanner />
         {activeTab === 'strategy' && (
           <StrategyBacktest
             loadCandidate={pendingLoad}

@@ -665,6 +665,32 @@ def setup(registrar: BackendExtensionRegistrar) -> None:
             _write("analyses.json", [a for a in _read("analyses.json", []) if str(a.get("id")) != str(aid)])
         return {"ok": True}
 
+    @router.get("/kline")
+    def kline(code: str = Query(""), days: int = Query(365), fqt: int = Query(1)) -> JSONResponse:
+        code = code.strip()
+        if not re.fullmatch(r"\d{6}", code):
+            return JSONResponse({"ok": False, "error": "股票代码必须是 6 位数字"}, status_code=400)
+        try:
+            data = FD.fetch_kline_live(code, days, fqt)
+        except Exception as e:  # noqa: BLE001
+            return JSONResponse({"ok": False, "error": f"K线获取失败: {e}"}, status_code=502)
+        if not data.get("klines"):
+            return JSONResponse({"ok": False, "error": "没有取到该股票的K线"}, status_code=404)
+        return JSONResponse({"ok": True, **data})
+
+    @router.get("/intraday")
+    def intraday(code: str = Query(""), days: int = Query(5)) -> JSONResponse:
+        code = code.strip()
+        if not re.fullmatch(r"\d{6}", code):
+            return JSONResponse({"ok": False, "error": "股票代码必须是 6 位数字"}, status_code=400)
+        try:
+            data = FD.fetch_intraday(code, days)
+        except ValueError as e:
+            return JSONResponse({"ok": False, "error": str(e)}, status_code=404)
+        except Exception as e:  # noqa: BLE001
+            return JSONResponse({"ok": False, "error": f"分时获取失败: {e}"}, status_code=502)
+        return JSONResponse({"ok": True, **data})
+
     @router.get("/config")
     def get_config() -> dict:
         return {"ok": True, **_config()}

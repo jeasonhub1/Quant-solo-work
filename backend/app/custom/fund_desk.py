@@ -346,6 +346,8 @@ def _exchange_symbol(code: str) -> str | None:
         return "sh" + code
     if code[0] in ("1", "0", "3"):
         return "sz" + code
+    if code[0] in ("4", "8", "9"):
+        return "bj" + code
     return None
 
 

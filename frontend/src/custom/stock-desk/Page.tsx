@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { PageHeader } from '@/components/PageHeader'
 import { cn } from '@/lib/cn'
+import { KlineChart, IntradayChart, type KlinePoint, type KlineRealtime, type IntradayData } from '../shared/kline-charts'
 
 /** 后端字段（与 backend/app/custom/stock_desk.py 对齐） */
 interface Quote {
@@ -99,6 +100,22 @@ export function StockDesk() {
   const [sugs, setSugs] = useState<{ code: string; name: string }[]>([])
   const [runs, setRuns] = useState<{ job_id: string; date: string; source: string; status: string; duration_s?: number | null; created_at?: string; error?: string; warnings?: string[] }[]>([])
   const [jobStage, setJobStage] = useState('')
+  // ---- K线面板 ----
+  const [chartCode, setChartCode] = useState('')
+  const [kTab, setKTab] = useState<'day' | 'intraday'>('day')
+  const [kRange, setKRange] = useState(180)
+  const [kl, setKl] = useState<{ code: string; name: string; klines: KlinePoint[] } | null>(null)
+  const [klRt, setKlRt] = useState<KlineRealtime | null>(null)
+  const [klLive, setKlLive] = useState(false)
+  const [klLoading, setKlLoading] = useState(false)
+  const [klErr, setKlErr] = useState('')
+  const [klAt, setKlAt] = useState('')
+  const [intr, setIntr] = useState<IntradayData | null>(null)
+  const [intrLoading, setIntrLoading] = useState(false)
+  const [intrErr, setIntrErr] = useState('')
+  const [intrDay, setIntrDay] = useState(0)
+  const [intrMode, setIntrMode] = useState<'line' | 'm5'>('line')
+  const [intrAt, setIntrAt] = useState('')
 
   const toast = useCallback((msg: string) => {
     setNotice(msg)
@@ -123,6 +140,29 @@ export function StockDesk() {
     try { setCfg(await req<AutoCfg>('/config')) } catch { /* ignore */ }
   }, [])
 
+  const fetchStockKline = useCallback(async (code: string, silent = false) => {
+    if (!code) { setKl(null); setKlErr(''); setKlRt(null); setKlLive(false); return }
+    if (!silent) { setKlLoading(true); setKlErr('') }
+    try {
+      const j = await req<{ code: string; name: string; klines: KlinePoint[]; realtime?: KlineRealtime | null; live_bar?: boolean }>(`/kline?code=${code}&days=365`)
+      setKl(j); setKlRt(j.realtime || null); setKlLive(!!j.live_bar)
+      setKlAt(new Date().toLocaleTimeString('zh-CN', { hour12: false }))
+    } catch (e: any) {
+      if (!silent) { setKl(null); setKlErr(e?.message || 'K线加载失败'); setKlRt(null); setKlLive(false) }
+    } finally { if (!silent) setKlLoading(false) }
+  }, [])
+
+  const fetchStockIntraday = useCallback(async (code: string, silent = false) => {
+    if (!code) { setIntr(null); setIntrErr(''); return }
+    if (!silent) { setIntrLoading(true); setIntrErr('') }
+    try {
+      const j = await req<IntradayData>(`/intraday?code=${code}&days=5`)
+      setIntr(j); setIntrAt(new Date().toLocaleTimeString('zh-CN', { hour12: false }))
+    } catch (e: any) {
+      if (!silent) { setIntr(null); setIntrErr(e?.message || '分时加载失败') }
+    } finally { if (!silent) setIntrLoading(false) }
+  }, [])
+
   const loadRuns = useCallback(async () => {
     try { const j = await req<{ items: typeof runs }>('/runs?limit=10'); setRuns(j.items || []) } catch { /* ignore */ }
   }, [])
@@ -135,6 +175,32 @@ export function StockDesk() {
   }, [loadStocks, loadAnalyses, loadCfg, loadRuns, toast])
 
   useEffect(() => { void loadAll() }, [loadAll])
+
+  // 默认展示第一只观察股的K线；列表变化后若当前选中不存在则回退
+  useEffect(() => {
+    if (stocks.length && !stocks.some(s => s.code === chartCode)) setChartCode(stocks[0].code)
+    if (!stocks.length && chartCode) setChartCode('')
+  }, [stocks, chartCode])
+
+  useEffect(() => {
+    if (!chartCode) return
+    setIntrDay(0)
+    if (kTab === 'day') void fetchStockKline(chartCode)
+    else void fetchStockIntraday(chartCode)
+  }, [chartCode, kTab, fetchStockKline, fetchStockIntraday])
+
+  // 交易时段每 20 秒静默刷新当前K线/分时
+  useEffect(() => {
+    if (!chartCode) return
+    const timer = window.setInterval(() => {
+      const d = new Date(); const wd = d.getDay(); const hm = d.getHours() * 100 + d.getMinutes()
+      const trading = wd >= 1 && wd <= 5 && ((hm >= 925 && hm <= 1132) || (hm >= 1300 && hm <= 1502))
+      if (!trading) return
+      if (kTab === 'day') void fetchStockKline(chartCode, true)
+      else void fetchStockIntraday(chartCode, true)
+    }, 20000)
+    return () => window.clearInterval(timer)
+  }, [chartCode, kTab, fetchStockKline, fetchStockIntraday])
 
   // 输入名称/拼音/代码 → 腾讯 smartbox 搜索 A 股候选（250ms 防抖）
   useEffect(() => {
@@ -168,7 +234,7 @@ export function StockDesk() {
     if (!window.confirm(`确认从观察列表移除 ${s.name}（${s.code}）？（历史分析记录保留）`)) return
     try {
       await req('/stocks/delete', { method: 'POST', body: JSON.stringify({ code: s.code }) })
-      toast('已移除'); if (activeCode === s.code) setActiveCode('')
+      toast('已移除'); if (activeCode === s.code) setActiveCode(''); if (chartCode === s.code) setChartCode('')
       await loadStocks()
     } catch (e: any) { toast(`移除失败：${e.message}`) }
   }
@@ -308,7 +374,7 @@ export function StockDesk() {
                   const mac = t?.macd || {}
                   const alignCls = t?.ma_align === '多头排列' ? 'bg-rose-500/15 text-rose-400' : t?.ma_align === '空头排列' ? 'bg-emerald-500/15 text-emerald-500' : 'bg-elevated text-muted'
                   return (
-                    <tr key={s.code} onClick={() => setActiveCode(prev => (prev === s.code ? '' : s.code))} className={cn('cursor-pointer border-b border-border/50 hover:bg-elevated/40', activeCode === s.code && 'bg-accent/10')}>
+                    <tr key={s.code} onClick={() => { setActiveCode(prev => (prev === s.code ? '' : s.code)); setChartCode(s.code) }} className={cn('cursor-pointer border-b border-border/50 hover:bg-elevated/40', activeCode === s.code && 'bg-accent/10')}>
                       <td className="px-3 py-2">
                         <div className="font-medium text-foreground">{s.name}</div>
                         <div className="font-mono text-[11px] text-muted">{s.code}{s.note ? ` · ${s.note}` : ''}</div>
@@ -359,6 +425,137 @@ export function StockDesk() {
             </div>
             <button onClick={() => void addStock()} className="rounded-btn bg-accent px-4 py-1.5 text-sm font-medium text-white hover:bg-accent/90">添加观察</button>
           </div>
+        </section>
+
+        {/* 观察股 K 线 */}
+        <section className="rounded-card border border-border bg-surface p-4">
+          <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="text-sm font-semibold">观察股 K 线{chartCode ? ` · ${(stocks.find(x => x.code === chartCode)?.name) || ''} ${chartCode}` : ''}</div>
+              <div className="text-[11px] text-muted">{kTab === 'day' ? '前复权日K · MA5/10/20 · 成交量 · 盘中含今日实时K线' : '当日 1 分钟分时 · 价格/均价 · 分钟成交量 · 可切 5 分钟K · 可回看近 5 个交易日'}</div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex overflow-hidden rounded-btn border border-border">
+                {[{ k: 'day' as const, l: '日K线' }, { k: 'intraday' as const, l: '当日分时' }].map(t => (
+                  <button key={t.k} onClick={() => setKTab(t.k)} className={cn('px-2.5 py-1 text-[11px]', kTab === t.k ? 'bg-accent text-white' : 'text-secondary hover:bg-elevated')}>{t.l}</button>
+                ))}
+              </div>
+              {kTab === 'day' && (
+                <div className="inline-flex overflow-hidden rounded-btn border border-border">
+                  {[{ n: 30, l: '近1月' }, { n: 90, l: '近3月' }, { n: 180, l: '近半年' }, { n: 365, l: '近1年' }].map(r => (
+                    <button key={r.n} onClick={() => setKRange(r.n)} className={cn('px-2.5 py-1 text-[11px]', kRange === r.n ? 'bg-accent text-white' : 'text-secondary hover:bg-elevated')}>{r.l}</button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </div>
+          {stocks.length > 1 && (
+            <div className="mb-2 flex flex-wrap items-center gap-1 text-[11px]">
+              <span className="text-muted">切换观察股：</span>
+              {stocks.map(x => (
+                <button key={x.code} onClick={() => setChartCode(x.code)} className={cn('rounded-btn border px-1.5 py-0.5 text-[10.5px]', chartCode === x.code ? 'border-accent/60 bg-accent/15 text-accent' : 'border-border text-muted hover:border-accent/40')}>{x.name} <span className="font-mono">{x.code}</span></button>
+              ))}
+            </div>
+          )}
+          {!chartCode && <div className="py-12 text-center text-xs text-muted">添加观察股后，点观察列表任意一行即可查看它的 K 线与当日分时。</div>}
+          {chartCode && kTab === 'day' && (
+            <>
+              {klRt && (
+                <div className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-btn border border-border bg-base/40 px-2.5 py-1.5 text-[11px]">
+                  <span className="inline-flex items-center gap-1 font-semibold text-foreground">
+                    <span className={cn('inline-block h-1.5 w-1.5 rounded-full', klLive ? 'animate-pulse bg-amber-400' : 'bg-muted')} />
+                    实时 {fmt(klRt.price)} <span className={upDown(klRt.pct)}>{sign(klRt.pct)}%</span> <span className={upDown(klRt.pct)}>{sign(klRt.change)}</span>
+                  </span>
+                  <span className="text-muted">今开 <b className="font-mono text-secondary">{fmt(klRt.open || null)}</b></span>
+                  <span className="text-muted">最高 <b className="font-mono text-rose-400">{fmt(klRt.high || null)}</b></span>
+                  <span className="text-muted">最低 <b className="font-mono text-emerald-500">{fmt(klRt.low || null)}</b></span>
+                  <span className="text-muted">昨收 <b className="font-mono text-secondary">{fmt(klRt.prev_close)}</b></span>
+                  <span className="text-muted">成交量 <b className="font-mono text-secondary">{klRt.volume ? `${fmt(klRt.volume / 10000)}万手` : '—'}</b></span>
+                  <span className="text-muted">成交额 <b className="font-mono text-secondary">{klRt.amount_wan ? fmtAmt(klRt.amount_wan) : '—'}</b></span>
+                  <span className="text-muted">换手 <b className="font-mono text-secondary">{klRt.turnover ? `${fmt(klRt.turnover)}%` : '—'}</b></span>
+                  <span className="ml-auto text-[10px] text-muted">
+                    {klLive ? '盘中 · 最后一根为今日实时K线' : (klRt.is_today ? '未开盘 · 显示上一交易日K线' : `非交易日 · 最新行情 ${klRt.time || ''}`)}{klAt ? ` · 拉取 ${klAt}` : ''} · 交易时段每20秒自动刷新
+                  </span>
+                </div>
+              )}
+              {klLoading && <div className="py-14 text-center text-xs text-muted">K 线加载中…</div>}
+              {!klLoading && klErr && <div className="py-14 text-center text-xs text-bear">{klErr}</div>}
+              {!klLoading && !klErr && kl && kl.klines?.length > 0 && (
+                <>
+                  <div className="mb-1 flex flex-wrap items-center gap-3 text-[11px] text-muted">
+                    <span>{kl.name}（{kl.code}）</span>
+                    <span className="font-mono">最新 {kl.klines[kl.klines.length - 1].date}{kl.klines[kl.klines.length - 1].live ? '（实时）' : ''} 收 {fmt(kl.klines[kl.klines.length - 1].close)}</span>
+                    <span className={upDown(kl.klines[kl.klines.length - 1].pct)}>{sign(kl.klines[kl.klines.length - 1].pct)}%</span>
+                    <span>显示近 {Math.min(kRange, kl.klines.length)} 个交易日 / 共 {kl.klines.length} 天</span>
+                  </div>
+                  <KlineChart points={kl.klines} days={kRange} />
+                </>
+              )}
+              {!klLoading && !klErr && !kl && <div className="py-14 text-center text-xs text-muted">暂无K线数据</div>}
+            </>
+          )}
+          {chartCode && kTab === 'intraday' && (() => {
+            const days = intr?.days || []
+            const sel = days[Math.min(intrDay, Math.max(0, days.length - 1))]
+            const pts = sel?.points || []
+            const last = pts[pts.length - 1]
+            const pc = sel?.prev_close ?? null
+            const rt = sel?.is_today ? intr?.realtime : null
+            const hi = pts.length ? Math.max(...pts.map(p => p.price)) : null
+            const lo = pts.length ? Math.min(...pts.map(p => p.price)) : null
+            const cumVol = last?.cum_vol ?? null
+            const cumAmt = last?.cum_amount ?? null
+            const pctLast = last && pc ? ((last.price - pc) / pc) * 100 : null
+            const cells: [string, string, string][] = [
+              ['现价', last ? fmt(last.price) : '—', last && pc ? upDown(last.price - pc) : ''],
+              ['涨跌幅', pctLast == null ? '—' : `${sign(pctLast)}%`, upDown(pctLast)],
+              ['均价', last?.avg == null ? '—' : fmt(last.avg, 3), ''],
+              ['今开', fmt(rt?.open || pts[0]?.price || null), ''],
+              ['最高', fmt(hi), 'text-rose-400'],
+              ['最低', fmt(lo), 'text-emerald-500'],
+              ['昨收', fmt(pc), ''],
+              ['振幅', pc && hi != null && lo != null ? `${fmt(((hi - lo) / pc) * 100)}%` : '—', ''],
+              ['成交量', cumVol == null ? '—' : `${fmt(cumVol / 10000)}万手`, ''],
+              ['成交额', cumAmt == null ? '—' : `${fmt(cumAmt / 1e8)}亿`, ''],
+              ['换手', rt?.turnover ? `${fmt(rt.turnover)}%` : '—', ''],
+              ['时间', rt?.raw_time ? `${String(rt.raw_time).slice(8, 10)}:${String(rt.raw_time).slice(10, 12)}:${String(rt.raw_time).slice(12, 14)}` : (last?.t || '—'), ''],
+            ]
+            return (
+              <>
+                <div className="mb-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px]">
+                  <span className={cn('rounded px-1.5 py-0.5 text-[10px]', sel?.is_today ? 'bg-amber-500/15 text-amber-400' : 'bg-elevated text-muted')}>{sel ? (sel.is_today ? `今日 ${sel.date}` : `${sel.date}（历史）`) : '—'}</span>
+                  <span className="flex items-center gap-1">
+                    {days.map((d, i) => (
+                      <button key={d.date} onClick={() => setIntrDay(i)} className={cn('rounded-btn border px-1.5 py-0.5 text-[10.5px]', i === Math.min(intrDay, Math.max(0, days.length - 1)) ? 'border-accent/60 bg-accent/15 text-accent' : 'border-border text-muted hover:border-accent/40')}>{d.is_today ? '今日' : d.date.slice(5)}</button>
+                    ))}
+                  </span>
+                  <span className="inline-flex overflow-hidden rounded-btn border border-border">
+                    {[{ k: 'line' as const, l: '分时' }, { k: 'm5' as const, l: '5分钟K' }].map(t => (
+                      <button key={t.k} onClick={() => setIntrMode(t.k)} className={cn('px-2 py-0.5 text-[10.5px]', intrMode === t.k ? 'bg-accent text-white' : 'text-secondary hover:bg-elevated')}>{t.l}</button>
+                    ))}
+                  </span>
+                  <button onClick={() => void fetchStockIntraday(chartCode)} className="rounded border border-border px-1.5 py-0.5 text-[10.5px] text-muted hover:border-accent/40 hover:text-accent">刷新</button>
+                </div>
+                <div className="mb-2 grid grid-cols-3 gap-1.5 sm:grid-cols-6 xl:grid-cols-12">
+                  {cells.map(c => (
+                    <div key={c[0]} className="rounded-btn border border-border bg-base/40 px-2 py-1">
+                      <div className="text-[10px] text-muted">{c[0]}</div>
+                      <div className={cn('font-mono text-[12.5px] font-semibold text-foreground', c[2])}>{c[1]}</div>
+                    </div>
+                  ))}
+                </div>
+                {intrLoading && <div className="py-14 text-center text-xs text-muted">分时加载中…</div>}
+                {!intrLoading && intrErr && <div className="py-14 text-center text-xs text-bear">{intrErr}</div>}
+                {!intrLoading && !intrErr && pts.length > 0 && <IntradayChart points={pts} prevClose={pc} mode={intrMode} />}
+                {pts.length > 0 && (
+                  <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-muted">
+                    <span>{intrMode === 'line' ? '1 分钟分时：红线为价格、橙线为均价、灰虚线为昨收；下方为每分钟成交量。' : '5 分钟 K 线：由当日 1 分钟数据聚合。'} 数据：腾讯分时{intrAt ? ` · 拉取 ${intrAt}` : ''} · 交易时段每20秒自动刷新</span>
+                    <span>免费行情，可能有 1 分钟左右延迟，仅供参考不构成投资建议</span>
+                  </div>
+                )}
+              </>
+            )
+          })()}
         </section>
 
         {/* 每日自动分析设置 */}

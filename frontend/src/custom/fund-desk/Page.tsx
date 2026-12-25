@@ -413,9 +413,9 @@ export function FundDesk() {
     } catch { return {} }
   }, [])
 
-  const fetchKline = useCallback(async (etfCode: string) => {
+  const fetchKline = useCallback(async (etfCode: string, silent = false) => {
     if (!etfCode) { setKline(null); setKlineErr(''); setKlineRt(null); setKlineLive(false); setKlineTech(null); return }
-    setKlineLoading(true); setKlineErr('')
+    if (!silent) { setKlineLoading(true); setKlineErr('') }
     try {
       const j = await req<{ code: string; name: string; klines: KlinePoint[]; realtime?: KlineRealtime | null; live_bar?: boolean; tech?: Record<string, any> | null }>(`/kline?code=${etfCode}&days=365`)
       setKline(j)
@@ -423,9 +423,27 @@ export function FundDesk() {
       setKlineLive(!!j.live_bar)
       setKlineTech(j.tech ? { ...j.tech, _code: etfCode } : null)
       setKlineAt(new Date().toLocaleTimeString('zh-CN', { hour12: false }))
-      setAiAdv(null); setAiAdvAt('')
-    } catch (e: any) { setKline(null); setKlineErr(e?.message || 'K线加载失败'); setKlineRt(null); setKlineLive(false); setKlineTech(null) } finally { setKlineLoading(false) }
+      if (!silent) { setAiAdv(null); setAiAdvAt('') }
+    } catch (e: any) {
+      if (!silent) { setKline(null); setKlineErr(e?.message || 'K线加载失败'); setKlineRt(null); setKlineLive(false); setKlineTech(null) }
+    } finally { if (!silent) setKlineLoading(false) }
   }, [])
+
+  // 场内K线页签：交易时段（9:25–11:32 / 13:00–15:02）每 20 秒静默刷新当前 ETF 实时行情与今日K线
+  useEffect(() => {
+    if (chartTab !== 'kline') return
+    const cur = funds.find(f => f.code === activeCode)
+    const etfCode = cur ? etfMap[cur.code]?.etf_code : ''
+    if (!etfCode) return
+    const timer = window.setInterval(() => {
+      const d = new Date()
+      const wd = d.getDay()
+      const hm = d.getHours() * 100 + d.getMinutes()
+      const trading = wd >= 1 && wd <= 5 && ((hm >= 925 && hm <= 1132) || (hm >= 1300 && hm <= 1502))
+      if (trading) void fetchKline(etfCode, true)
+    }, 20000)
+    return () => window.clearInterval(timer)
+  }, [chartTab, activeCode, funds, etfMap, fetchKline])
 
   const runAiAdvice = useCallback(async () => {
     const cur = funds.find(f => f.code === activeCode) || null
@@ -934,7 +952,7 @@ export function FundDesk() {
                           <span className="text-muted">换手 <b className="font-mono text-secondary">{klineRt.turnover ? `${fmt(klineRt.turnover, 2)}%` : '—'}</b></span>
                           <span className="ml-auto text-[10px] text-muted">
                             {klineLive ? '盘中 · 最后一根为今日实时K线' : (klineRt.is_today ? '未开盘 · 显示上一交易日K线' : `非交易日 · 最新行情 ${klineRt.time || ''}`)}
-                            {klineAt ? ` · 拉取 ${klineAt}` : ''}
+                            {klineAt ? ` · 拉取 ${klineAt}` : ''} · 交易时段每20秒自动刷新
                           </span>
                           <button onClick={() => mp?.etf_code && void fetchKline(mp.etf_code)} className="rounded border border-border px-1.5 py-0.5 text-[10.5px] text-muted hover:border-accent/40 hover:text-accent">刷新</button>
                         </div>

@@ -927,6 +927,11 @@ def fetch_kline_live(code: str, days: int = 120, fqt: int = 1) -> dict:
     fetch_days = days if days >= 120 else 120  # 至少取120根，保证 MA60/RSI/MACD 等指标可算
     data = fetch_kline(code, fetch_days, fqt)
     klines = list(data.get("klines") or [])
+    # 统一成交量单位为「手」：新浪日K返回的是股(÷100)，腾讯/东财已是手；实时行情(腾讯)也是手，保证量比/量能可比
+    if data.get("src") == "sina":
+        for _b in klines:
+            if _b.get("volume"):
+                _b["volume"] = round(_b["volume"] / 100.0, 2)
     sym = _exchange_symbol(code)
     realtime = None
     live_applied = False

@@ -70,7 +70,7 @@ const RANGES: { k: string; l: string }[] = [
   { k: 'starred', l: '只看收藏' },
 ]
 
-const STATUS_LABEL: Record<string, string> = { new: '待看', adopted: '已采纳', ignored: '已忽略' }
+const STATUS_LABEL: Record<string, string> = { new: '待看', adopted: '待看', ignored: '已忽略' }
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const r = await fetch(API + path, {
@@ -144,8 +144,9 @@ export function StrategyRadar() {
 
   const items = useMemo(() => {
     const list = data?.items || []
-    if (status === 'all') return list.filter(x => x.status !== 'ignored' || true)
-    return list.filter(x => (x.status || 'new') === status)
+    if (status === 'ignored') return list.filter(x => x.status === 'ignored')
+    if (status === 'active') return list.filter(x => x.status !== 'ignored')
+    return list
   }, [data, status])
 
   const doRefresh = useCallback(async () => {
@@ -277,9 +278,8 @@ export function StrategyRadar() {
         </div>
         <div className="inline-flex overflow-hidden rounded-btn border border-border">
           {[
-            { k: 'all', l: '不限状态' },
-            { k: 'new', l: '待看' },
-            { k: 'adopted', l: '已采纳' },
+            { k: 'all', l: '全部' },
+            { k: 'active', l: '未忽略' },
             { k: 'ignored', l: '已忽略' },
           ].map(s => (
             <button
@@ -337,9 +337,6 @@ export function StrategyRadar() {
                         {t}
                       </span>
                     ))}
-                    {it.status === 'adopted' && (
-                      <span className="rounded border border-bull/40 bg-bull/10 px-1.5 py-0.5 text-[10px] text-bull">已采纳</span>
-                    )}
                     {it.status === 'ignored' && <span className="text-[10px] text-muted">已忽略</span>}
                   </div>
                   {it.summary && <div className="mt-1 line-clamp-2 text-xs leading-5 text-secondary">{it.summary}</div>}
@@ -360,15 +357,6 @@ export function StrategyRadar() {
                     {it.starred ? '★ 已收藏' : '☆ 收藏'}
                   </button>
                   <div className="flex gap-1">
-                    {it.status !== 'adopted' && (
-                      <button
-                        onClick={() => void patch(it, { status: 'adopted' })}
-                        disabled={busyId === it.id}
-                        className="rounded-btn border border-bull/40 px-2 py-0.5 text-[10.5px] text-bull hover:bg-bull/10"
-                      >
-                        已采纳
-                      </button>
-                    )}
                     {it.status !== 'ignored' ? (
                       <button
                         onClick={() => void patch(it, { status: 'ignored' })}
@@ -394,8 +382,8 @@ export function StrategyRadar() {
         </div>
 
         <div className="mt-4 text-[10.5px] leading-5 text-muted">
-          说明：只抓取公开列表页 / 公开接口，低频限速，不绕过登录、验证码或付费墙；「已采纳」= 打算把这条思路改造成 TSP 策略去回测，不代表可直接实盘。
-          当前状态：{STATUS_LABEL.new}/{STATUS_LABEL.adopted}/{STATUS_LABEL.ignored}；社区内容版权归原作者，仅供个人研究。
+          说明：只抓取公开列表页 / 公开接口与帖子详情做简介摘要，低频限速，不绕过登录、验证码或付费墙；这里只做「介绍 + 收藏」，不会自动采纳、不会自动生成或启用策略，点标题去原文细看。
+          当前状态：{STATUS_LABEL.new}/{STATUS_LABEL.ignored}；社区内容版权归原作者，仅供个人研究。
         </div>
       </div>
     </div>

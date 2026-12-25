@@ -182,6 +182,25 @@ def fetch_joinquant(pages: int = 2, limit: int = 20) -> list[dict]:
     return out
 
 
+def _guorn_detail_brief(pid: str) -> str:
+    """果仁帖子详情页是服务端渲染的，取 <div class="post-content"> 正文前 220 字做介绍。"""
+    try:
+        st, html = _get(f"https://guorn.com/forum/post/{pid}", headers={"Referer": "https://guorn.com/forum"}, timeout=15)
+        if st != 200:
+            return ""
+        i = html.find('class="post-content"')
+        if i < 0:
+            return ""
+        gt = html.find(">", i)
+        seg = html[gt + 1 : gt + 1 + 12000] if gt >= 0 else html[i : i + 12000]
+        seg = re.sub(r"<script[\s\S]*?</script>|<style[\s\S]*?</style>", " ", seg)
+        seg = re.sub(r"<[^>]+>", " ", seg)
+        seg = seg.replace("&nbsp;", " ").replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", '"')
+        return _clean(seg)
+    except Exception:  # noqa: BLE001
+        return ""
+
+
 def fetch_guorn(pages: int = 2) -> list[dict]:
     """果仁网学习社区帖子列表（只保留 知识共享 / 公众号文章 / 精华，过滤券商指引类使用问题）。"""
     out: list[dict] = []
@@ -208,13 +227,16 @@ def fetch_guorn(pages: int = 2) -> list[dict]:
             tags = [_GUORN_TAG_LABELS.get(tag, tag)] if tag else []
             if int(it.get("elite") or 0):
                 tags.insert(0, "精华")
+            summary = _clean(str(it.get("content") or it.get("summary") or ""))
+            if not summary and len(out) < 12:  # 列表接口不带正文：进详情页取一段简介（最多补 12 条，低频）
+                summary = _guorn_detail_brief(pid)
             out.append(
                 {
                     "id": _item_id("guorn", pid),
                     "source": "guorn",
                     "source_label": _SOURCE_LABELS["guorn"],
                     "title": title,
-                    "summary": _clean(str(it.get("content") or it.get("summary") or "")),
+                    "summary": summary,
                     "url": f"https://guorn.com/forum/post/{pid}",
                     "author": str(u.get("username") or ""),
                     "published_at": str(it.get("create_time") or ""),
@@ -312,7 +334,23 @@ def _merge(old_items: list[dict], fetched: list[dict], now: str) -> tuple[list[d
                         "last_seen": now})
             updated += 1
         # published_at 固定为源站时间（首次抓到即记录）
-    items = sorted(by_id.values(), key=lambda x: (str(x.get("published_at") or ""), str(x.get("first_seen") or "")), reverse=True)
+    # 清理：GitHub 推广链接垃圾仓库、空描述仓库；同一来源同标题同时间（源站重复/转载）去重
+    cleaned: list[dict] = []
+    seen_key: dict[tuple, int] = {}
+    for x in by_id.values():
+        if x.get("source") == "github":
+            sm = str(x.get("summary") or "")
+            if re.search(r"https?://|www\.", sm) or sm in ("", "（无描述）"):
+                continue
+        key = (x.get("source"), str(x.get("title") or "").strip(), str(x.get("published_at") or "")[:16])
+        if key in seen_key:
+            keep = cleaned[seen_key[key]]
+            if x.get("starred") and not keep.get("starred"):
+                keep["starred"] = True
+            continue
+        seen_key[key] = len(cleaned)
+        cleaned.append(x)
+    items = sorted(cleaned, key=lambda x: (str(x.get("published_at") or ""), str(x.get("first_seen") or "")), reverse=True)
     return items[:_KEEP_ITEMS], {"added": added, "updated": updated}
 
 

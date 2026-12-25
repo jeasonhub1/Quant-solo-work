@@ -184,3 +184,9 @@
 - 接口：`GET /items?source=&range=all|today|3d|7d|starred&q=&limit=` 返回条目 + 统计 + last_run；`POST /items/update {id, starred?, status?: new|adopted|ignored, note?}`。
 - 前端 `frontend/src/custom/strategy-radar/{extension.tsx,Page.tsx}`：侧栏「策略情报」`/strategy-radar`，按来源/时间/状态/关键词筛选，条目可收藏、标已采纳/忽略、恢复，标题外链原文；右上「⟳ 立即刷新」。实测首次抓取聚宽 40 + 果仁 16 + GitHub 24 = 119 条，耗时约 12 秒。
 - 定位红线：只做「思路候选」收藏与标记，不自动生成/启用策略、不自动下单；社区策略常见未计手续费/过拟合，需人工转成 TSP 策略后回测。
+
+### 调整（2026-12-25）：只做介绍，不做“已采纳”
+
+- 情报站定位收窄为「介绍 + 收藏」：页面去掉「已采纳」状态/按钮（状态只剩 待看/已忽略，筛选：全部/未忽略/已忽略），不会自动采纳、不自动生成或启用策略。
+- 果仁列表接口不带正文，`_guorn_detail_brief` 进帖子详情页取 `<div class="post-content">` 前 220 字作为简介；聚宽用接口返回的 content 摘要；GitHub 用仓库 description。
+- `_merge` 增加清理：过滤 GitHub 带推广链接/空描述的垃圾仓库；同一来源同标题同一分钟（源站重复帖）去重并合并收藏标记。实测清洗后库内 81 条（聚宽 44 / 果仁 16 / GitHub 21），果仁条目均有简介。

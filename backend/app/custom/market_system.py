@@ -811,6 +811,146 @@ def _margin(force: bool = False) -> dict:
     return data
 
 
+_FUT_CACHE: dict[str, Any] = {"ts": 0.0, "data": None}
+_FUT_TTL_S = 60
+# 股指期货主力连续(新浪 nf_xxx0) 与 对应现货指数(新浪 s_shxxxxxx)
+_FUT_PAIRS = [
+    ("IF", "nf_IF0", "s_sh000300", "沪深300", "沪深300股指期货"),
+    ("IC", "nf_IC0", "s_sh000905", "中证500", "中证500股指期货"),
+    ("IM", "nf_IM0", "s_sh000852", "中证1000", "中证1000股指期货"),
+    ("IH", "nf_IH0", "s_sh000016", "上证50", "上证50股指期货"),
+]
+
+
+def _sina_hq(symbols: list[str]) -> dict[str, list[str]]:
+    url = "https://hq.sinajs.cn/list=" + ",".join(symbols)
+    txt = market_data.http_get(
+        url,
+        headers={"User-Agent": "Mozilla/5.0", "Referer": "https://finance.sina.com.cn/"},
+        timeout=10,
+        encoding="gbk",
+    )
+    out: dict[str, list[str]] = {}
+    for line in txt.strip().split("\n"):
+        if '="' not in line:
+            continue
+        k = line.split("=", 1)[0].replace("var hq_str_", "").strip()
+        body = line.split('="', 1)[1].rstrip('";')
+        out[k] = body.split(",")
+    return out
+
+
+def _futures(force: bool = False) -> dict:
+    """股指期货主力连续 vs 现货指数 → 基差 / 基差率（正=升水，负=贴水）；每日快照存 basis_history.json。"""
+    now = time.time()
+    with _LOCK:
+        if not force and _FUT_CACHE["data"] and now - _FUT_CACHE["ts"] < _FUT_TTL_S:
+            return _FUT_CACHE["data"]
+    hq = _sina_hq([c for _, c, _, _, _ in _FUT_PAIRS] + [s for _, _, s, _, _ in _FUT_PAIRS])
+    items: list[dict] = []
+    day: str | None = None
+    ts: str | None = None
+    for code, fut_sym, spot_sym, spot_name, fut_name in _FUT_PAIRS:
+        fp = hq.get(fut_sym) or []
+        sp = hq.get(spot_sym) or []
+        if len(fp) < 17 or not fp[3] or len(sp) < 4:
+            continue
+        try:
+            last = float(fp[3])
+            prev_close = float(fp[14]) if float(fp[14] or 0) > 0 else float(fp[13] or 0)
+            spot = float(sp[1])
+            oi = float(fp[15] or 0)
+            if float(fp[2] or 0) > 0:
+                low = float(fp[2])
+                high = float(fp[1])
+            else:
+                low = high = last
+        except (ValueError, IndexError):
+            continue
+        if last <= 0 or spot <= 0:
+            continue
+        basis = last - spot
+        basis_pct = _r(basis / spot * 100, 2)
+        basis_pct_prev = _r((prev_close - spot) / spot * 100, 2) if prev_close > 0 else None
+        day = day or (fp[36] if len(fp) > 37 else None)
+        ts = ts or (fp[37] if len(fp) > 37 else None)
+        items.append({
+            "code": code, "name": fut_name, "spot_name": spot_name,
+            "fut_price": _r(last, 2), "spot_price": _r(spot, 2),
+            "prev_close": _r(prev_close, 2) if prev_close > 0 else None,
+            "fut_pct": _r((last / prev_close - 1) * 100, 2) if prev_close > 0 else None,
+            "high": _r(high, 2), "low": _r(low, 2), "oi": int(oi) if oi else None,
+            "basis": _r(basis, 2), "basis_pct": basis_pct, "basis_pct_prev": basis_pct_prev,
+            "basis_chg": _r(basis_pct - basis_pct_prev, 2) if (basis_pct is not None and basis_pct_prev is not None) else None,
+            "state": "贴水" if basis < 0 else ("升水" if basis > 0 else "平水"),
+        })
+    if not items:
+        raise RuntimeError("新浪期货/现货行情返回为空")
+    # 每日快照（覆盖当日），保留最近 250 个交易日
+    path = _root() / "basis_history.json"
+    hist = _read_json(path, None) or {"days": {}}
+    days_map: dict[str, dict] = hist.get("days") or {}
+    if day:
+        days_map[day] = {it["code"]: it["basis_pct"] for it in items}
+        if len(days_map) > 250:
+            for k in sorted(days_map.keys())[:-250]:
+                days_map.pop(k, None)
+        try:
+            _write_json(path, {"days": days_map})
+        except Exception:  # noqa: BLE001
+            pass
+    dates = sorted(days_map.keys())
+    history = {
+        "dates": dates,
+        **{code: [days_map[d].get(code) for d in dates] for code, *_ in _FUT_PAIRS},
+    }
+    avg_bp = None
+    vals = [it["basis_pct"] for it in items if it["basis_pct"] is not None]
+    if vals:
+        avg_bp = _r(sum(vals) / len(vals), 2)
+    data = {
+        "ok": True,
+        "at": _now_str(), "trade_date": day, "trade_time": ts,
+        "items": items, "avg_basis_pct": avg_bp,
+        "history": history,
+        "src": "sina_nf_spot",
+    }
+    with _LOCK:
+        _FUT_CACHE["ts"] = now
+        _FUT_CACHE["data"] = data
+    return data
+
+
+def _futures_signal(fdata: dict | None) -> dict | None:
+    """把基差快照转成一条信号（放在 overview.signals 里）。"""
+    if not fdata or not fdata.get("items"):
+        return None
+    items = fdata["items"]
+    avg = fdata.get("avg_basis_pct")
+    if avg is None:
+        return None
+    parts = [f"{it['code']} {it['basis']:+.1f}（{it['basis_pct']:+.2f}%）" for it in items]
+    chgs = [it.get("basis_chg") for it in items if it.get("basis_chg") is not None]
+    avg_chg = (sum(chgs) / len(chgs)) if chgs else None
+    if avg <= -1.5:
+        tone, label = "bear", "深度贴水"
+    elif avg <= -0.3:
+        tone, label = "neutral", "贴水"
+    elif avg >= 0.5:
+        tone, label = "bull", "升水"
+    else:
+        tone, label = "neutral", "平水/微贴水"
+    chg_txt = ""
+    if avg_chg is not None:
+        chg_txt = f"；较昨收{'扩大' if avg_chg < 0 else '收窄'} {abs(avg_chg):.2f}pct"
+    return {
+        "key": "futures", "title": "股指期货基差（升贴水）",
+        "value": f"{' · '.join(parts)}｜均值 {avg:+.2f}%{chg_txt}（{fdata.get('trade_date') or ''} {fdata.get('trade_time') or ''}）",
+        "state": "neutral", "label": label, "tone": tone,
+        "desc": "基差 = 股指期货主力连续最新价 − 对应现货指数；负为贴水、正为升水，基差率 = 基差 ÷ 现货。贴水超过 0.3% 记贴水、超过 1.5% 记深度贴水（对冲盘/看空情绪重，也可能是分红季与中性策略对冲成本所致），升水超过 0.5% 记升水；『较昨收』为相对昨收价重算的基差率变化。",
+    }
+
+
 # --------------------------------------------------------------------------- payload
 def _overview_payload(days: int = 250) -> dict:
     s = _series()
@@ -939,9 +1079,20 @@ def _overview_payload(days: int = 250) -> dict:
                 "desc": "融资余额 = 投资者借钱买股的未偿还余额，反映杠杆资金意愿；近5日融资净买入累计 ≥ +100 亿视为加杠杆（偏强）、≤ -100 亿视为去杠杆（偏弱）。数据来自东方财富两融历史，较行情滞后 1 个交易日左右。",
             })
 
+    # 股指期货基差（新浪实时；失败不影响其余部分）
+    fdata: dict[str, Any] | None = None
+    try:
+        fdata = _futures()
+        sig = _futures_signal(fdata)
+        if sig:
+            be["signals"].append(sig)
+    except Exception as e:  # noqa: BLE001
+        fdata = {"ok": False, "error": str(e)[:150], "items": []}
+
     return {
         "ok": True,
         "margin": margin,
+        "futures": fdata,
         "updated_at": _now_str(),
         "built_at": s.get("built_at"),
         "data_latest": s.get("data_latest"),
@@ -1024,6 +1175,14 @@ def sectors(force: int = 0) -> JSONResponse:
         return JSONResponse(_sectors(force=bool(force)))
     except Exception as e:  # noqa: BLE001
         return JSONResponse({"ok": False, "error": str(e)}, status_code=500)
+
+
+@router.get("/futures")
+def futures(force: int = 0) -> JSONResponse:
+    try:
+        return JSONResponse(_futures(force=bool(force)))
+    except Exception as e:  # noqa: BLE001
+        return JSONResponse({"ok": False, "error": str(e), "items": []}, status_code=500)
 
 
 def setup(registrar: BackendExtensionRegistrar) -> None:

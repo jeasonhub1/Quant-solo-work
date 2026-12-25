@@ -26,7 +26,14 @@ interface OverviewData {
   verdict: Verdict
   history: History
   margin?: MarginData | null
+  futures?: FuturesData | null
   notes?: { history_days: number; warmup: string }
+}
+interface FuturesItem { code: string; name: string; spot_name: string; fut_price: number; spot_price: number; prev_close: number | null; fut_pct: number | null; high: number; low: number; oi: number | null; basis: number; basis_pct: number | null; basis_pct_prev: number | null; basis_chg: number | null; state: string }
+interface FuturesData {
+  ok: boolean; error?: string; at?: string; trade_date?: string | null; trade_time?: string | null
+  items?: FuturesItem[]; avg_basis_pct?: number | null
+  history?: { dates: string[]; IF?: (number | null)[]; IC?: (number | null)[]; IM?: (number | null)[]; IH?: (number | null)[] }
 }
 interface MarginLatest { date: string; rzye_yi: number; rzjme_yi: number | null; rzjme5_yi: number | null; rqye_yi: number | null; rzrqye_yi: number | null; rzyezb: number | null }
 interface MarginData {
@@ -240,6 +247,33 @@ function MarginChart({ m }: { m: MarginData }) {
   return <div ref={ref} className="h-[260px] w-full" />
 }
 
+/** 7) 股指期货基差率历史（每日快照累积） */
+function BasisChart({ f }: { f: FuturesData }) {
+  const ref = useEchart(ch => {
+    const hist = f.history
+    const dates = hist?.dates || []
+    const mk = (code: string, color: string, name: string) => ({
+      name, type: 'line' as const, data: (hist as any)?.[code] || [], showSymbol: dates.length <= 12, symbolSize: 5,
+      lineStyle: { width: 1.6, color }, itemStyle: { color },
+    })
+    ch.setOption({
+      animation: false, backgroundColor: 'transparent',
+      legend: { top: 0, left: 4, itemWidth: 14, itemHeight: 8, textStyle: { color: MUTED, fontSize: 11 } },
+      tooltip: { ...TOOLTIP },
+      grid: [{ left: 48, right: 20, top: 28, bottom: 30 }],
+      xAxis: [{ type: 'category', data: dates, boundaryGap: dates.length <= 12, ...AXIS }],
+      yAxis: [{ type: 'value', name: '基差率%', nameTextStyle: { color: MUTED, fontSize: 10 }, ...AXIS, axisLabel: { color: MUTED, fontSize: 10, formatter: '{value}%' } }],
+      series: [
+        mk('IF', '#f59e0b', 'IF 沪深300'),
+        mk('IC', '#60a5fa', 'IC 中证500'),
+        mk('IM', '#a78bfa', 'IM 中证1000'),
+        mk('IH', '#34d399', 'IH 上证50'),
+      ],
+    }, true)
+  }, [f])
+  return <div ref={ref} className="h-[220px] w-full" />
+}
+
 function SignalBadge({ tone, label }: { tone: string; label: string }) {
   return <span className={`inline-flex shrink-0 items-center rounded border px-2 py-0.5 text-[11px] font-medium ${toneCls(tone)}`}>{label}</span>
 }
@@ -401,6 +435,28 @@ export function MarketSystem() {
                 live?.error ? <span className="text-[11px] text-muted">实时快照获取失败：{live.error}</span> : <span className="text-[11px] text-muted">加载中…</span>
               )}
             </div>
+
+            {/* 股指期货基差（新浪实时） */}
+            {data.futures?.ok && (data.futures.items?.length || 0) > 0 && (
+              <div className="rounded-card border border-border bg-surface/40 p-2">
+                <div className="mb-1 flex flex-wrap items-center gap-x-4 gap-y-1 px-1 text-[11px] text-secondary">
+                  <span className="font-medium text-primary">股指期货基差（升贴水）</span>
+                  {(data.futures.items || []).map(it => (
+                    <span key={it.code}>
+                      {it.code} <span className={pctCls(it.fut_pct)}>{it.fut_price}</span>
+                      <span className="text-muted"> / 现货 {it.spot_price}</span>
+                      <span className="text-muted"> · 基差 </span><span className={pctCls(it.basis)}>{it.basis > 0 ? '+' : ''}{it.basis}</span>
+                      <span className={pctCls(it.basis_pct)}>（{fmtPct(it.basis_pct)}）</span>
+                      {it.basis_chg != null && <span className="text-muted"> 较昨收{it.basis_chg < 0 ? '扩大' : '收窄'}{Math.abs(it.basis_chg)}pct</span>}
+                    </span>
+                  ))}
+                  <span className="text-muted">截至 {data.futures.trade_date} {data.futures.trade_time}（新浪期货主力连续 vs 现货指数；每日快照累积 {data.futures.history?.dates.length || 0} 天）</span>
+                </div>
+                {(data.futures.history?.dates.length || 0) > 1
+                  ? <BasisChart f={data.futures} />
+                  : <div className="px-1 pb-1 text-[10px] text-muted">基差率历史曲线将从今天起每日自动存一份快照，累积 2 天以上后显示趋势图。</div>}
+              </div>
+            )}
 
             {/* 综合状态 + 信号列表 */}
             <div className="grid grid-cols-1 gap-3 lg:grid-cols-3">

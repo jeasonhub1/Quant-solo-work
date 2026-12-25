@@ -63,7 +63,16 @@ def _num(v):
 
 
 def _load_local_facts() -> dict:
-    """本地兜底：读基金工作台最新快照与今日建议（只读，不联网）。"""
+    """本地兜底：优先读 dsh 进程写入的最新事实包（FD_FACTS_FILE，与基金工作台 export/daily 同源），
+    否则读基金工作台最新快照与今日建议（只读，不联网）。"""
+    ff = os.environ.get("FD_FACTS_FILE", "").strip()
+    if ff:
+        try:
+            data = json.loads(Path(ff).read_text(encoding="utf-8"))
+            if isinstance(data, dict) and (data.get("holdings") or data.get("indices")):
+                return data
+        except Exception:
+            pass
     root = Path(os.environ.get("FD_DATA_DIR") or "")
     if not root or not root.exists():
         return {}
@@ -454,7 +463,7 @@ def build_server(expert_id: str) -> MCPServer:
         name="analyze",
         description=(
             f"请【{meta['name']}】就用户问题做本职维度分析。"
-            "question=用户问题；context_json=事实包 JSON 字符串（与基金工作台 export/daily 同源）。"
+            "question=用户问题（必填）；context_json 可留空，留空时自动读取基金工作台最新事实包。"
             "返回该专家的中文分析结论（含事实读数）。"
         ),
     )

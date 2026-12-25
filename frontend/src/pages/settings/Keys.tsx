@@ -98,7 +98,7 @@ export function TickFlowKeySection({ right }: { right?: React.ReactNode }) {
       <p className="text-xs text-secondary leading-relaxed mb-4">
         在{' '}
         <a
-          href="https://tickflow.org/auth/register?ref=V3KDKGXPEA"
+          href="https://tickflow.org/auth/register"
           target="_blank"
           rel="noreferrer"
           className="text-accent hover:underline inline-flex items-baseline gap-0.5"
@@ -106,7 +106,7 @@ export function TickFlowKeySection({ right }: { right?: React.ReactNode }) {
           tickflow.org
           <ExternalLink className="h-3 w-3 self-center" />
         </a>{' '}
-        注册获取（推广链接）。密钥保存在工作台后端，请求行情时会发给对应服务商进行鉴权。请妥善保管，勿对外分享。
+        注册获取。密钥保存在工作台后端，请求行情时会发给对应服务商进行鉴权。请妥善保管，勿对外分享。
       </p>
 
       {/* 当前状态 */}

@@ -80,10 +80,15 @@ def _save_sessions(d: dict[str, dict]) -> None:
 
 
 # --------------------------------------------------------------------------- patches
-def _fund_patch() -> Path:
+def _fund_patch(facts: dict | None = None) -> Path:
     ids = [e["id"] for e in FD.EXPERTS]
+    facts_file = None
+    if facts is not None:
+        fp = FD._DSH_HOME / "fund_facts_latest.json"
+        fp.write_text(json.dumps(facts, ensure_ascii=False), encoding="utf-8")
+        facts_file = str(fp)
     p = FD._DSH_HOME / "dsh_chat_fund.patch.yml"
-    p.write_text(FD._patch_text(ids), encoding="utf-8")
+    p.write_text(FD._patch_text(ids, facts_file), encoding="utf-8")
     return p
 
 
@@ -107,6 +112,8 @@ def _stock_patch(cookie: str) -> Path:
         "        toolLoading: eager",
         "        failOnStartupError: false",
         "      # 平台股票数据只读 MCP",
+        "",
+        FD._lean_patch_text().rstrip("\n"),
     ]) + "\n"
     p = FD._DSH_HOME / "dsh_chat_stock.patch.yml"
     p.write_text(text, encoding="utf-8")
@@ -158,8 +165,9 @@ def _fund_prompt(question: str, facts: dict, follow_up: bool) -> str:
     head = (
         "你是个人理财工作台「基金模式」的 AI 助手，内核为 dsh。你可以按需调用已挂载的基金投研专家 MCP 工具：\n"
         f"{tools}\n"
-        "调用方式：把下方【事实包 JSON】原样填入 context_json 参数，question 填用户问题或你想让专家分析的具体子问题；"
-        "并非每次都要调用全部专家，按问题挑需要的专家即可。\n"
+        "调用方式：只填 question 参数（用户问题或你想让专家分析的具体子问题），context_json 留空即可——专家会自动读取与下方相同的最新事实包；\n"
+        "工具调用纪律：按问题挑需要的专家，通常 1-3 个足够；同一专家最多调用一次，禁止重复调用已给出结论的专家，不要为凑数把全部专家都调一遍；"
+        "简单问题可以直接依据事实包回答，不必调用专家。\n"
     )
     if follow_up:
         return (
@@ -266,9 +274,10 @@ def _stream_dsh(mode: str, question: str, conv_id: str, cookie: str, context: di
 
     try:
         if mode == "fund":
-            facts = _fund_facts_compact(FD._load_facts())
+            full_facts = FD._load_facts()
+            facts = _fund_facts_compact(full_facts)
             prompt = _fund_prompt(question, facts, follow_up)
-            patch = _fund_patch()
+            patch = _fund_patch(full_facts)
         else:
             prompt = _stock_prompt(question, context, follow_up)
             patch = _stock_patch(cookie)

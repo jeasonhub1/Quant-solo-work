@@ -244,7 +244,10 @@ def _run_dsh_text(task: str, timeout: int = 300, on_progress=None) -> dict:
     env.update({"DEEPSEEK_API_KEY": key, "DSH_HOME": str(DSH._DSH_HOME), "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"})
     task_path = _root() / "task_latest.txt"
     task_path.write_text(task, encoding="utf-8")
-    cmd = [node, str(dsh), "--profile", "headless", "--json", "-"]
+    # 成本控制：纯文本分析任务同样走 low 思考强度 + 关闭通用工具，避免误调 pwsh/文件工具
+    lean_patch = DSH._DSH_HOME / "stock_desk_lean.patch.yml"
+    lean_patch.write_text(DSH._lean_patch_text(), encoding="utf-8")
+    cmd = [node, str(dsh), "--patch", str(lean_patch), "--profile", "headless", "--json", "-"]
     final, err, timed_out = "", "", {"v": False}
     p0 = time.time()
     proc = None

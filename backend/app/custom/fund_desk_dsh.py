@@ -135,7 +135,38 @@ def _write(name: str, data: Any) -> None:
     tmp.replace(d / name)
 
 
-def _patch_text(expert_ids: list[str]) -> str:
+def _lean_patch_text() -> str:
+    """成本控制补丁（所有 dsh 调用共用）：
+    - reasoningEffort 默认 low（原默认 high，单步思考动辄 1-2 万输出 token）；
+      可用环境变量 DSH_REASONING_EFFORT=off|low|high|max 覆盖；
+    - 关闭与投研无关的通用工具（shell/文件/技能/子 agent/web/MCP 资源列表），
+      避免模型误调 pwsh/skill/list_mcp_resources 白烧 token；
+    - 关闭会话标题 LLM 调用（每次新会话少一次请求）。
+    注意：dsh patch 会整体替换目标行 config，这里只改必要字段。"""
+    eff = (os.environ.get("DSH_REASONING_EFFORT") or "low").strip().lower()
+    if eff not in ("off", "low", "high", "max"):
+        eff = "low"
+    disabled = (
+        "tool-plugin-manager", "tool-bash", "tool-pwsh", "tool-jobs", "tool-fs", "tool-fs-search",
+        "tool-skill", "tool-agent-team", "tool-subagent-control", "tool-subagent", "tool-subagent-fork",
+        "tool-workflow", "tool-todo", "tool-goal", "tool-web", "mcp-resources",
+    )
+    lines = [
+        "# 成本控制（运行时生成）：限制思考强度 + 关闭通用工具",
+        "- id: agent-default-model",
+        "  config:",
+        "    provider: deepseek-official",
+        "    model: deepseek-flash",
+        f"    reasoningEffort: {eff}",
+        "- id: session-title-llm",
+        "  disabled: true",
+    ]
+    for tid in disabled:
+        lines += [f"- id: {tid}", "  disabled: true"]
+    return "\n".join(lines) + "\n"
+
+
+def _patch_text(expert_ids: list[str], facts_file: str | None = None) -> str:
     py = str(Path(sys.executable).resolve()).replace("\\", "/")
     script = str(_EXPERT_SCRIPT.resolve()).replace("\\", "/")
     lines = [
@@ -155,9 +186,15 @@ def _patch_text(expert_ids: list[str]) -> str:
             f"        args: ['{script}', '--expert', '{e['id']}']",
             "        toolLoading: eager",
             "        failOnStartupError: false",
-            f"      # {e['name']} · {e['desc']}",
         ]
-    return "\n".join(lines) + "\n"
+        if facts_file:
+            ff = facts_file.replace("\\", "/").replace("'", "''")
+            lines += [
+                "        env:",
+                f"          FD_FACTS_FILE: '{ff}'",
+            ]
+        lines += [f"      # {e['name']} · {e['desc']}"]
+    return "\n".join(lines) + "\n" + _lean_patch_text()
 
 
 def _task_prompt(question: str, date: str, fact_json: str, picked: list[dict]) -> str:
@@ -165,7 +202,9 @@ def _task_prompt(question: str, date: str, fact_json: str, picked: list[dict]) -
     return (
         "你是个人基金投研平台的 dsh 内核调度者。请按需调用已挂载的基金工作台专家 MCP 工具：\n"
         f"{tools}\n"
-        "调用时把下面【事实包 JSON】原样填入 context_json 参数；然后把各专家结论与你自己的核对综合成最终中文回答。\n"
+        "调用时只填 question（用户问题或你想让专家分析的具体子问题），context_json 留空即可——专家会自动读取同一份最新事实包；\n"
+        "工具调用纪律：按问题挑需要的专家，通常 1-3 个足够，同一专家最多调用一次，禁止重复调用已给出结论的专家，不要为凑数把全部专家都调一遍；\n"
+        "下面的事实包供你核对与综合结论用，无需回传；最后把专家结论与你自己的核对综合成最终中文回答。\n"
         "硬性红线：只做分析研判与调仓建议，不下单、不执行资金操作、不承诺收益、不预测确定性涨跌；\n"
         "口径：持仓带 basket 篮子；profile 含现金 cash_amount、目标配比 N1（plan.targets）、规则 rules 与 exit_policy；\n"
         "baskets 是各篮子当前占比 vs 目标占比（含现金总资产口径，±10 个百分点只是参考均衡带，不是必须交易的指令）；\n"
@@ -353,7 +392,10 @@ def _run_dsh(question: str, expert_ids: list[str], timeout: int = 300, on_progre
 
     _DSH_HOME.mkdir(parents=True, exist_ok=True)
     patch_path = _DSH_HOME / "fund_desk_mcp.patch.yml"
-    patch_path.write_text(_patch_text([e["id"] for e in picked]), encoding="utf-8")
+    # 专家直接从文件读取同一份事实包，prompt 里不再重复塞 20KB context_json 参数
+    facts_path = _DSH_HOME / "fund_facts_latest.json"
+    facts_path.write_text(json.dumps(facts, ensure_ascii=False), encoding="utf-8")
+    patch_path.write_text(_patch_text([e["id"] for e in picked], str(facts_path)), encoding="utf-8")
 
     env = dict(os.environ)
     env.update(

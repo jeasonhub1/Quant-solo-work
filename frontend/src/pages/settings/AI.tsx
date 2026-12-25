@@ -3,17 +3,14 @@ import { useMutation, useQueryClient } from '@tanstack/react-query'
 import {
   Save, Loader2, Check, Wifi, Eye, EyeOff, Shield,
   Shuffle, ExternalLink, Trash2, FileCog, RefreshCw,
-  ChevronDown, Sparkles, Copy, SlidersHorizontal,
+  ChevronDown, Sparkles, SlidersHorizontal,
 } from 'lucide-react'
 import { useSettings } from '@/lib/useSharedQueries'
 import { api, type SettingsState, type SponsorModelItem } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
 import { AnchorWrap } from '@/lib/useCardFlash'
 import { copyText } from '@/lib/clipboard'
-import {
-  bandDiscountLabel, fmtFold, loadSponsorModelItems, MODELFLARE_PROMO_URL,
-  RUNNINGHUB_MEDIA_URL, RUNNINGHUB_MODELS_URL, RUNNINGHUB_PROMO, useDeepSeekFlashOffer,
-} from '@/lib/sponsor-discount'
+import { bandDiscountLabel, fmtFold, loadSponsorModelItems } from '@/lib/sponsor-discount'
 import codexLogo from './ai-logos/codex.svg'
 import deepseekLogo from './ai-logos/deepseek.svg'
 import glmLogo from './ai-logos/glm.png'
@@ -94,7 +91,6 @@ type AiPreset = {
   websiteLabel: string
   description: ReactNode
   custom?: boolean
-  sponsorBadge?: '优惠' | '合作伙伴'
   modelCatalog?: 'runninghub'
 }
 
@@ -107,58 +103,6 @@ const presetMeta = (p: AiPreset) => {
   } catch {
     return p.url
   }
-}
-
-function RunningHubIntro() {
-  const offer = useDeepSeekFlashOffer()
-  return (
-    <>
-      赞助商 RunningHub · <span className="inline-block">{RUNNINGHUB_PROMO.catalog}</span>
-      {offer && <> · <strong className="inline-block font-medium text-amber-600 dark:text-amber-400">{offer}</strong></>}
-      <span className="mt-1 block">
-        <a
-          href={RUNNINGHUB_MEDIA_URL}
-          target="_blank"
-          rel="noopener noreferrer sponsored"
-          className="inline-flex items-center gap-1 font-medium text-amber-600 hover:underline dark:text-amber-400"
-        >
-          官网生图与视频<ExternalLink aria-hidden="true" className="h-3 w-3" />
-        </a>
-        {' · '}{RUNNINGHUB_PROMO.image}，<span className="inline-block">
-          {RUNNINGHUB_PROMO.videoTool}低至 <strong className="font-medium text-amber-600 dark:text-amber-400">{RUNNINGHUB_PROMO.videoPrice}</strong>
-        </span>
-      </span>
-    </>
-  )
-}
-
-function ModelflareCoupon({ code }: { code: string }) {
-  const [copied, setCopied] = useState<boolean | null>(null)
-  useEffect(() => {
-    if (copied === null) return
-    const timer = window.setTimeout(() => setCopied(null), 1800)
-    return () => window.clearTimeout(timer)
-  }, [copied])
-
-  return (
-    <span className="mt-2 inline-flex max-w-full flex-wrap items-center gap-x-2 gap-y-1">
-      <span className="font-medium text-foreground/80">优惠码</span>
-      <button
-        type="button"
-        onClick={async () => setCopied(await copyText(code))}
-        title="点击复制优惠码"
-        className="inline-flex max-w-full items-center gap-1.5 rounded-md border border-amber-500/25 bg-amber-500/10 px-2 py-0.5 transition-colors hover:border-amber-500/45 hover:bg-amber-500/15"
-      >
-        <code className="min-w-0 select-all break-all font-mono text-[11px] text-amber-600 dark:text-amber-400">{code}</code>
-        {copied
-          ? <Check className="h-3 w-3 shrink-0 text-bear" />
-          : <Copy className="h-3 w-3 shrink-0 text-amber-600/70 dark:text-amber-400/70" />}
-      </button>
-      <span aria-live="polite" className="text-[11px] text-muted">
-        {copied === null ? '使用条件以服务商页面为准' : copied ? '已复制' : '复制失败，请手动复制'}
-      </span>
-    </span>
-  )
 }
 
 // 未配置、清空和未匹配的服务都归入自定义，不依赖服务商的展示顺序。
@@ -176,28 +120,19 @@ const PRESETS: AiPreset[] = [
     url: 'https://api.modelgo.ai/v1',
     model: 'deepseek-flash',
     protocol: 'chat_completions',
-    website: 'https://modelgo.ai/?utm_source=tick-stock-panel&utm_medium=sponsorship&utm_content=app&campaign_id=tick-stock-panel&ad_group_id=app',
-    websiteLabel: '前往 ModelGo 注册',
-    sponsorBadge: '优惠',
-    description: (
-      <>
-        本项目赞助商 · 一个 ModelGo API Key 可调用 Claude、GPT、Gemini、DeepSeek 等模型，支持逐笔查账、预算和消费上限管理。
-        <span className="mt-1 block">
-          注册优惠、适用模型和有效期以服务商活动页面为准。
-        </span>
-      </>
-    ),
+    website: 'https://modelgo.ai/',
+    websiteLabel: 'modelgo.ai',
+    description: 'OpenAI 兼容接口，一个 API Key 可调用 Claude、GPT、Gemini、DeepSeek 等模型，支持查账、预算和消费上限管理。',
   },
   {
     label: 'RunningHub',
     logo: runningHubLogo,
     url: 'https://llm.runninghub.ai/v1',
     model: 'openai/gpt-6-astra-saver',
-    website: RUNNINGHUB_MODELS_URL,
-    websiteLabel: '查看模型价格与折扣',
-    sponsorBadge: '优惠',
+    website: 'https://www.runninghub.ai/',
+    websiteLabel: 'runninghub.ai',
     modelCatalog: 'runninghub',
-    description: <RunningHubIntro />,
+    description: 'OpenAI 兼容接口（RunningHub LLM），选择后可下拉加载模型列表。',
   },
   {
     label: 'Modelflare',
@@ -205,18 +140,9 @@ const PRESETS: AiPreset[] = [
     url: 'https://modelflare.dev/v1',
     model: 'gpt-5.6-sol',
     protocol: 'chat_completions',
-    website: MODELFLARE_PROMO_URL,
-    websiteLabel: 'modelflare.dev · 赞助',
-    sponsorBadge: '优惠',
-    description: (
-      <>
-        本项目赞助商 · OpenAI 兼容接口，支持 GPT、Claude、Gemini、Grok 等模型。请在支持目标模型的分组下创建 API Key。
-        <span className="mt-1 block">
-          充值条件、可用分组、缓存计价与优惠码有效期以服务商说明为准。
-        </span>
-        <ModelflareCoupon code="f1cc942c2f674f568106bb244f0f1ac0" />
-      </>
-    ),
+    website: 'https://modelflare.dev/',
+    websiteLabel: 'modelflare.dev',
+    description: 'OpenAI 兼容接口，支持 GPT、Claude、Gemini、Grok 等模型。请在支持目标模型的分组下创建 API Key。',
   },
   {
     label: 'x6.ai',
@@ -224,10 +150,9 @@ const PRESETS: AiPreset[] = [
     url: 'https://api.x6.ai/v1',
     model: 'openai/gpt-6.2-sol-discount',
     protocol: 'chat_completions',
-    website: 'https://console.x6.ai/register?code=tuSkEebA',
-    websiteLabel: '推广链接 · 查看注册优惠及条件',
-    sponsorBadge: '优惠',
-    description: '合作伙伴 · 一个 API Key 通过 OpenAI 兼容接口接入 Claude、GPT、Gemini、Grok 等模型。请填写 x6.ai API Key，并按 Key 的可用范围选择模型。',
+    website: 'https://console.x6.ai/',
+    websiteLabel: 'console.x6.ai',
+    description: '一个 API Key 通过 OpenAI 兼容接口接入 Claude、GPT、Gemini、Grok 等模型。请按 Key 的可用范围选择模型。',
   },
   { label: 'DeepSeek', logo: deepseekLogo, url: 'https://api.deepseek.com', model: 'deepseek-v4-pro', website: 'https://www.deepseek.com/', websiteLabel: 'deepseek.com', description: 'DeepSeek 官方 OpenAI 兼容接口。' },
   { label: '通义千问', logo: qwenLogo, url: 'https://dashscope.aliyuncs.com/compatible-mode/v1', model: 'qwen-3.6plus', website: 'https://tongyi.aliyun.com/', websiteLabel: 'tongyi.aliyun.com', description: '阿里云 DashScope 兼容模式接口。' },
@@ -239,9 +164,8 @@ const PRESETS: AiPreset[] = [
     url: 'https://amr-link.open-design.ai/v1',
     model: 'deepseek-v4.1-flash',
     protocol: 'chat_completions',
-    website: 'https://go.open-design.ai/?utm_source=affiliate&utm_medium=creator&utm_campaign=affiliate_evergreen&utm_content=aff_034&ref=61341905f15d4d15b32e225810ddfc7a',
-    websiteLabel: '前往 OpenDesign Go 注册',
-    sponsorBadge: '合作伙伴',
+    website: 'https://go.open-design.ai/',
+    websiteLabel: 'go.open-design.ai',
     description: 'OpenDesign Go 支持 DeepSeek 等模型，兼容 OpenAI Chat Completions。填写工作区 API Key 即可测试连接。',
   },
   { label: 'Codex CLI', logo: codexLogo, provider: CODEX_PROVIDER, url: '', model: DEFAULT_CODEX_MODEL, codexCommand: CODEX_COMMAND, website: 'https://developers.openai.com/codex/noninteractive', websiteLabel: 'codex exec', description: '调用本机 Codex CLI 的 codex exec, 适合已登录 ChatGPT/Codex 的本地环境。' },
@@ -692,15 +616,6 @@ export function SettingsAIPanel({ highlight }: { highlight?: string } = {}) {
                     ? <img src={p.logo} alt="" className={`h-[18px] w-5 shrink-0 object-contain ${p.logoClassName ?? ''}`} />
                     : <SlidersHorizontal aria-hidden="true" className="h-4 w-4 shrink-0" />}
                   <span className="whitespace-nowrap">{p.label}</span>
-                  {p.sponsorBadge && (
-                    <span className={`whitespace-nowrap rounded-full px-1 py-0.5 text-[10px] font-medium leading-none sm:px-1.5 ${
-                      active
-                        ? 'bg-amber-500/20 text-amber-600 dark:text-amber-400'
-                        : 'bg-amber-500/12 text-amber-600/90 dark:text-amber-400/90'
-                    }`}>
-                      {p.sponsorBadge}
-                    </span>
-                  )}
                 </button>
               )
             })}

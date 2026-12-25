@@ -16,7 +16,6 @@ import {
   Bot,
   Database,
   FlaskConical,
-  Gift,
   History,
   Plus,
   Puzzle,
@@ -35,7 +34,6 @@ import { cn } from '@/lib/cn'
 import { api } from '@/lib/api'
 import { QK } from '@/lib/queryKeys'
 import { getPageScale } from '@/lib/pageZoom'
-import { RUNNINGHUB_API_URL, RUNNINGHUB_PROMO, useDeepSeekFlashOffer } from '@/lib/sponsor-discount'
 import { usePreferences } from '@/lib/useSharedQueries'
 import {
   fetchAssistantSuggests,
@@ -64,8 +62,7 @@ const WIDTH_STORAGE_KEY = 'assistant.width.v2'
 const MIN_WIDTH = 480
 
 // 沿用已有的关闭记录，切换赞助内容时也遵循用户选择的隐藏时长。
-const PROMO_DISMISS_KEY = 'assistant.rh_promo.dismissed_at.v1'
-const PROMO_SNOOZE_MS = 7 * 24 * 60 * 60 * 1000
+// PROMO constants intentionally removed: platform ads are disabled.
 
 /** 读取桌面端常驻侧栏当前占用宽度（折算 #root 缩放后的布局像素）；移动端抽屉不扣除。 */
 function getSidebarWidth(): number {
@@ -318,57 +315,6 @@ function DrawerPanel({
   )
 }
 
-const PROMO_HIGHLIGHT = 'font-medium text-amber-600 dark:text-amber-400'
-
-/** 只滚动链接文案，礼物图标和关闭按钮固定。 */
-function AssistantPromoBanner() {
-  const offer = useDeepSeekFlashOffer()
-  const [dismissed, setDismissed] = useState(() => {
-    try {
-      const ts = Number(localStorage.getItem(PROMO_DISMISS_KEY))
-      return Number.isFinite(ts) && Date.now() - ts < PROMO_SNOOZE_MS
-    } catch { return false }
-  })
-  if (dismissed) return null
-  const snooze = () => {
-    setDismissed(true)
-    try { localStorage.setItem(PROMO_DISMISS_KEY, String(Date.now())) } catch { /* 存储不可用时仅本次关闭 */ }
-  }
-  return (
-    <div className="assistant-promo flex min-w-0 flex-1 items-center gap-1.5 rounded-btn border border-amber-400/30 bg-amber-400/15 py-1 pl-2 pr-1 dark:border-amber-400/25 dark:bg-amber-400/10">
-      <Gift role="img" aria-label="推广" className="h-3 w-3 shrink-0 text-amber-600 dark:text-amber-400" />
-      <a
-        href={RUNNINGHUB_API_URL}
-        target="_blank"
-        rel="noopener noreferrer sponsored"
-        title="前往 RunningHub 查看对话、生图和视频模型。Seedance 报价适用于 720p 在线工具，价格和优惠时段以官网为准。"
-        className="min-w-0 flex-1 overflow-clip text-[11px] text-secondary transition-colors hover:text-foreground focus-visible:-outline-offset-2"
-      >
-        <span className="assistant-promo-track flex motion-safe:w-max motion-safe:min-w-[200%] motion-safe:whitespace-nowrap">
-          {[0, 1].map(index => (
-            <span key={index} aria-hidden={index > 0} className="flex-auto text-center motion-safe:px-3 motion-reduce:text-balance">
-              <strong className={PROMO_HIGHLIGHT}>RunningHub</strong>
-              {' · '}<span className="inline-block">{RUNNINGHUB_PROMO.videoTool}低至 <strong className={PROMO_HIGHLIGHT}>{RUNNINGHUB_PROMO.videoPrice}</strong></span>
-              {offer && <> · <strong className={`${PROMO_HIGHLIGHT} inline-block`}>{offer}</strong></>}
-              {' · '}<span className="inline-block">{RUNNINGHUB_PROMO.image}</span>
-              {' · '}<span className="inline-block">{RUNNINGHUB_PROMO.catalog}</span>{' · '}
-              <strong className={`${PROMO_HIGHLIGHT} whitespace-nowrap`}>官网体验 ↗</strong>
-            </span>
-          ))}
-        </span>
-      </a>
-      <button
-        onClick={snooze}
-        title="关闭推广 (一周内不再显示)"
-        aria-label="关闭推广 (一周内不再显示)"
-        className="shrink-0 rounded-btn p-0.5 text-muted transition-colors hover:bg-elevated hover:text-foreground"
-      >
-        <X className="h-3 w-3" />
-      </button>
-    </div>
-  )
-}
-
 function DrawerHeader({
   status,
   sessions,
@@ -398,7 +344,6 @@ function DrawerHeader({
           {status.model}
         </span>
       )}
-      <AssistantPromoBanner />
       <div className="ml-auto flex shrink-0 items-center gap-0.5">
         <div className="relative">
           <IconButton title="助手设置" onClick={() => { setSettingsOpen(v => !v); setMenuOpen(false) }} disabled={sending}>

@@ -239,3 +239,11 @@
 - 基金事实包改为落盘 `dsh_home/fund_facts_latest.json`，通过 MCP 配置 `env.FD_FACTS_FILE` 传给专家进程，`fund_experts._load_local_facts()` 优先读该文件；prompt 改为 `context_json` 留空 + 同一专家最多调一次、通常 1–3 个足够。
 - 实测对比（同一问题）：基金「持仓有什么风险？」总 token 104,944 → 22,630（输出 14,152 → 1,063，耗时 41.8s → 26.8s，工具参数 23KB → 47B）；股票「今天市场情绪怎么样？」总 31,759 → 10,564，请求头 24KB → 1KB、工具 32 → 6 个；纯文本任务「只回复收到」单步 total 1,648（输出 23 token）。
 - 去广告：删除助手抽屉顶部 RunningHub 滚动推广条（`AssistantPromoBanner`）；设置 → AI 服务商预设去掉「赞助商/合作伙伴」徽标、推广链接（utm/affiliate/ref 参数）、优惠码组件与折扣文案，恢复为中性服务商说明；引导页与 TickFlow 设置页的「推广链接」改为普通注册链接。`lib/sponsor-discount.ts` 保留（模型价格/折扣为接口数据），测试文件未同步修改。
+
+## 调仓操作台（真实调仓，2026-12-25）
+
+- 需求：基金工作台新增独立的操作区域，真正执行调仓（更新份额/成本/现金并留流水），不再靠手工编辑份额与改 profile.json。
+- 后端 `fund_desk.py`：`GET /trades`（最近 100 笔 + 现金）；`POST /trades/execute` `{trades:[{code, side:"buy"|"sell", mode:"amount"|"shares"|"ratio", value, price, fee, trade_date, note}]}` 全有或全无原子执行：场外份额 = 金额 ÷ 成交净值（2 位小数）；买入成本 = (原份额×原成本 + 成交金额 + 手续费) ÷ 新份额（4 位）；卖出不改成本、份额可减到 0；现金 = 原现金 ± (成交金额 ± 手续费)，不足/超卖拒绝；写 `data/fund_desk/trades.json`（含 before/after 份额、成本、现金）并先备份到 `_backup_before_trade_*`。`POST /trades/revoke {id}` 仅允许撤销该基金最新一笔未撤销交易，按 before 值回滚份额/成本并回滚现金差额。
+- 事实包：`export_daily` 增 `recent_trades`（最近 8 笔未撤销交易的关键字段），`fund_desk_dsh._compact_facts` 与 `dsh_chat._fund_facts_compact` 保留最近 5 笔，dsh 基金提示词说明 recent_trades 为真实调仓记录，AI 判断持仓变化以此为准。
+- 前端：新建 `frontend/src/custom/fund-desk/TradeDesk.tsx`，在基金工作台汇总卡片下方、六篮子配置上方渲染「调仓操作台」：左侧选择基金 → 买入/卖出（卖出支持按金额 / 份额 / 持仓比例，如卖出 1/3 填 33.33）→ 自动带出参考净值可改 → 预估份额变动/金额/现金/调仓后份额与成本 → 可连续加入「本次调仓清单」（多笔再平衡）→ 确认执行（浏览器 confirm 列出每笔明细）；右侧为交易记录表（日期、基金/方向、金额、份额变动、成交价、备注，最新一笔未撤销的可撤销）。执行后刷新 funds/indices 并回读流水。
+- 单测（临时 DATA_DIR 副本）：021533 卖出 33.33% → 份额 993.54→662.39、现金 25803.2→26134.35；买入 1000 元费 1.5 → 现金 25132.85、成本按加权更新；超卖/现金不足被拒；撤销后份额成本现金完全恢复；重复撤销被拒。真实数据未在测试中修改。

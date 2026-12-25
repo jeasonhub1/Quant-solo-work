@@ -143,6 +143,7 @@ def _fund_facts_compact(facts: dict) -> dict:
         "etf_tech": facts.get("etf_tech") or [],
         "strategy": (facts.get("strategy") or "")[:6000],
         "market_daily": facts.get("market_daily"),
+        "recent_trades": (facts.get("recent_trades") or [])[-5:],
         "recent_advices": [a.get("title") for a in (facts.get("recent_advices") or [])][:8],
     }
 
@@ -153,6 +154,7 @@ _FUND_RULES = (
     "baskets 是各篮子当前占比 vs 目标占比（含现金总资产口径，±10 个百分点只是参考均衡带，不是必须交易的指令）；\n"
     "strategy 字段是用户亲手写的投资策略，必须逐条遵守；专家草案与用户策略冲突时以用户策略为准，并在回答中指出；\n"
     "watch=true 的是「观察仓」，只跟踪/小仓试水，不参与六篮子目标偏离，不要当作低配/超配去补仓或清仓；\n"
+    "recent_trades 是用户最近在基金工作台「调仓操作台」记录的真实交易（trade_date/code/name/side/amount/shares_delta/price/note），判断持仓变化与调仓效果时以此为准；\n"
     "etf_tech 是每只场外基金对应场内参考 ETF 的日K技术指标（ma5/10/20/60、macd、rsi14、vol_ratio5、ret5/20/60、high20/low20 等）；涉及「能不能加/该不该减、买点卖点」时须引用其读数（注明是场内参考ETF、非场外净值），债券等无映射的写「无场内技术面」；\n"
     "只使用事实包与专家返回里的数字，缺失写「数据缺失」；不虚构；每次涉及操作建议的结尾写「以上仅供参考，不构成投资建议。」；\n"
     "这是多轮对话：回答直接用中文 Markdown，先给结论再给依据，篇幅按问题需要（简单问题简短回答，不必每次都输出长篇报告）。\n"

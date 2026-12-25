@@ -345,6 +345,7 @@ def _compact_facts(payload: dict) -> dict:
         "etf_tech": payload.get("etf_tech") or [],
         "strategy": strategy,
         "data_errors": payload.get("data_errors") or [],
+        "recent_trades": (payload.get("recent_trades") or [])[-5:],
         "recent_advices": payload.get("recent_advices") or [],
     }
 

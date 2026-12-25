@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { PageHeader } from '@/components/PageHeader'
 import { cn } from '@/lib/cn'
 import { KlineChart, IntradayChart, type KlinePoint, type KlineRealtime, type IntradayData } from '../shared/kline-charts'
+import { TradeDesk } from './TradeDesk'
 
 /** 后端字段（与 backend/app/custom/fund_desk.py 对齐） */
 interface IndexQuote {
@@ -421,6 +422,10 @@ export function FundDesk() {
     await Promise.all([loadStrategy(), loadEtfMap(), loadTech()])
   }, [loadStrategy, loadEtfMap, loadTech])
 
+  const refreshAfterTrade = useCallback(async () => {
+    await Promise.all([loadFunds(), loadIndices()])
+  }, [loadFunds, loadIndices])
+
   const loadAll = useCallback(async (manual = false) => {
     setLoading(true)
     await Promise.all([loadIndices(), loadFunds(), loadSnaps(), loadAdvices(), loadDshStatus(), loadCharts()])
@@ -657,6 +662,9 @@ export function FundDesk() {
             </div>
           ))}
         </div>
+
+        {/* 调仓操作台：独立的真实调仓区域（更新份额/成本/现金 + 交易流水） */}
+        <TradeDesk funds={funds} cash={summary?.cash_amount} toast={toast} onDone={refreshAfterTrade} />
 
         {/* 篮子配置 vs 目标方案 */}
         {baskets.length > 0 && (

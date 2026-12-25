@@ -908,11 +908,16 @@ def export_daily() -> dict:
         "portfolio_change": portfolio_change,
         "holdings": enriched["funds"],
         "summary": enriched["summary"],
-        "profile": {**enriched["profile"], "readonly_hint": "现金、目标配比 N1、规则来自 market-app 账本，只读；调仓建议按此口径给出"},
+        "profile": {**enriched["profile"], "readonly_hint": "现金、目标配比 N1、规则来自账本；现金随调仓操作台的交易自动更新；调仓建议按此口径给出"},
         "baskets": enriched["baskets"],
         "etf_tech": etf_tech_payload(),
         "strategy": get_strategy()["content"],
         "strategy_updated_at": get_strategy()["updated_at"],
+        "recent_trades": [
+            {k: t.get(k) for k in ("id", "trade_date", "code", "name", "side", "amount", "shares_delta", "price", "fee", "note")}
+            for t in _trades()[-8:]
+            if not t.get("undone")
+        ],
         "data_errors": enriched["errors"],
         "snapshots": [{"date": d, "created_at": snaps[d].get("created_at"), "summary": snaps[d].get("summary")} for d in days[-5:]],
         "recent_advices": [{k: a.get(k) for k in ("id", "date", "agent", "role", "title", "created_at")} for a in sorted(advices, key=lambda x: -x["id"])[:12]],
@@ -1103,6 +1108,191 @@ def _bg_kline_advice(job_id: str, fund_code: str, fund_name: str, etf_data: dict
     except Exception as e:  # noqa: BLE001
         with _ADV_LOCK:
             job.update({"status": "error", "error": f"{type(e).__name__}: {str(e)[:200]}", "finished_at": _now_str()})
+
+
+# --------------------------------------------------------------------------- 调仓操作台（真实交易记账）
+def _trades() -> list[dict]:
+    items = _read("trades.json", [])
+    return items if isinstance(items, list) else []
+
+
+def _backup_before_trade(tag: str = "trade") -> str:
+    root = _root()
+    bdir = root / f"_backup_before_{tag}_{_now().strftime('%Y%m%d_%H%M%S')}"
+    bdir.mkdir(parents=True, exist_ok=True)
+    for name in ("funds.json", "profile.json", "trades.json"):
+        src = root / name
+        if src.exists():
+            (bdir / name).write_bytes(src.read_bytes())
+    return bdir.name
+
+
+def _trade_price_ref(code: str) -> float | None:
+    """默认成交参考价：场外=最新单位净值（估算），场内=现价。"""
+    try:
+        fx = {f["code"]: f for f in enrich_funds()["funds"]}
+        return _to_float((fx.get(code) or {}).get("price")) or None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def execute_trades(payload: dict) -> dict:
+    """执行一组真实调仓（买入/卖出），原子写入 funds.json（份额/成本）+ profile.json（现金）+ trades.json（流水）。"""
+    raw = payload.get("trades") if isinstance(payload, dict) else None
+    if not isinstance(raw, list) or not raw:
+        raise ValueError("trades 不能为空：至少填一笔买入或卖出")
+    if len(raw) > 50:
+        raise ValueError("单次最多执行 50 笔")
+    with LOCK:
+        funds = [dict(f) for f in _funds()]
+        by_code = {f["code"]: f for f in funds}
+        prof = dict(_profile())
+        cash0 = round(_to_float(prof.get("cash_amount"), 0.0) or 0.0, 2)
+        cash = cash0
+        trades = _trades()
+        next_id = max([int(t.get("id") or 0) for t in trades], default=0) + 1
+        ts = _now_str()
+        date_default = _today()
+        out_trades: list[dict] = []
+        touched: dict[str, dict] = {}
+        for i, rt in enumerate(raw, 1):
+            rt = rt or {}
+            code = str(rt.get("code") or "").strip()
+            f = by_code.get(code)
+            if not f:
+                raise ValueError(f"第 {i} 笔：基金 {code or '(空)'} 不在自选列表中")
+            fname = f.get("name") or code
+            side = str(rt.get("side") or "").strip().lower()
+            if side not in ("buy", "sell"):
+                raise ValueError(f"第 {i} 笔「{fname}」方向必须是 buy(买入) 或 sell(卖出)")
+            mode = str(rt.get("mode") or "amount").strip().lower()
+            if side == "buy" and mode not in ("amount", "shares"):
+                mode = "amount"
+            if mode not in ("amount", "shares", "ratio"):
+                raise ValueError(f"第 {i} 笔「{fname}」输入方式无效：{mode}")
+            val = _to_float(rt.get("value"))
+            unit = {"amount": "金额（元）", "shares": "份额（份）", "ratio": "比例（%）"}[mode]
+            if val is None or val <= 0:
+                raise ValueError(f"第 {i} 笔「{fname}」请输入大于 0 的{unit}")
+            price = _to_float(rt.get("price"))
+            if price is None or price <= 0:
+                price = _trade_price_ref(code)
+            if price is None or price <= 0:
+                raise ValueError(f"第 {i} 笔「{fname}」缺少成交价/净值，请手动填写")
+            price = round(float(price), 4)
+            fee = _to_float(rt.get("fee"), 0.0) or 0.0
+            if fee < 0:
+                raise ValueError(f"第 {i} 笔「{fname}」手续费不能为负")
+            fee = round(fee, 2)
+            old_shares = round(_to_float(f.get("shares"), 0.0) or 0.0, 2)
+            old_cost = round(_to_float(f.get("cost"), 0.0) or 0.0, 4)
+            if side == "buy":
+                if mode == "shares":
+                    shares_delta = round(val, 2)
+                    amount = round(shares_delta * price, 2)
+                else:
+                    amount = round(val, 2)
+                    shares_delta = round(amount / price, 2)
+                if shares_delta <= 0:
+                    raise ValueError(f"第 {i} 笔「{fname}」买入份额计算结果为 0，请检查输入")
+                new_shares = round(old_shares + shares_delta, 2)
+                new_cost = round((old_shares * old_cost + amount + fee) / new_shares, 4) if new_shares > 0 else old_cost
+                cash_delta = -round(amount + fee, 2)
+            else:
+                if mode == "amount":
+                    shares_delta = round(val / price, 2)
+                    amount = round(shares_delta * price, 2)
+                elif mode == "shares":
+                    shares_delta = round(val, 2)
+                    amount = round(shares_delta * price, 2)
+                else:
+                    ratio = min(float(val), 100.0)
+                    shares_delta = round(old_shares * ratio / 100.0, 2)
+                    amount = round(shares_delta * price, 2)
+                if shares_delta <= 0:
+                    raise ValueError(f"第 {i} 笔「{fname}」卖出份额计算结果为 0，请检查输入")
+                if shares_delta > old_shares + 0.011:
+                    raise ValueError(f"第 {i} 笔「{fname}」卖出份额 {shares_delta:g} 超过持有份额 {old_shares:g}")
+                shares_delta = round(min(shares_delta, old_shares), 2)
+                new_shares = round(max(old_shares - shares_delta, 0.0), 2)
+                new_cost = old_cost
+                cash_delta = round(amount - fee, 2)
+            cash = round(cash + cash_delta, 2)
+            if cash < -0.005:
+                raise ValueError(f"第 {i} 笔「{fname}」执行后现金为 {cash:.2f} 元（不足），请检查买入金额/手续费")
+            rec = {
+                "id": next_id,
+                "created_at": ts,
+                "trade_date": (str(rt.get("trade_date") or date_default).strip() or date_default),
+                "code": code,
+                "name": fname,
+                "basket": f.get("basket") or "",
+                "side": side,
+                "mode": mode,
+                "value_in": round(float(val), 4),
+                "price": price,
+                "fee": fee,
+                "amount": amount,
+                "shares_delta": shares_delta,
+                "note": str(rt.get("note") or "").strip()[:200],
+                "before_shares": old_shares,
+                "before_cost": old_cost,
+                "before_cash": round(cash - cash_delta, 2),
+                "after_shares": new_shares,
+                "after_cost": new_cost,
+                "after_cash": cash,
+                "undone": False,
+            }
+            next_id += 1
+            trades.append(rec)
+            out_trades.append(rec)
+            f["shares"] = new_shares
+            f["cost"] = new_cost
+            f["updated_at"] = ts
+            touched[code] = f
+        for code, f in touched.items():
+            by_code[code].update(f)
+        backup = _backup_before_trade("trade")
+        prof["cash_amount"] = round(cash, 2)
+        _write("funds.json", funds)
+        _write("profile.json", prof)
+        _write("trades.json", trades)
+        return {"ok": True, "trades": out_trades, "cash_before": cash0, "cash_after": round(cash, 2), "backup": backup}
+
+
+def revoke_trade(trade_id) -> dict:
+    """撤销某只基金最新一笔未撤销的交易（按记录的前后值回滚份额/成本，现金按差额回滚）。"""
+    with LOCK:
+        trades = _trades()
+        t = next((x for x in trades if str(x.get("id")) == str(trade_id)), None)
+        if not t:
+            raise ValueError("交易记录不存在")
+        if t.get("undone"):
+            raise ValueError("该笔交易已撤销")
+        later = [
+            x for x in trades
+            if x.get("code") == t.get("code") and not x.get("undone") and int(x.get("id") or 0) > int(t.get("id") or 0)
+        ]
+        if later:
+            raise ValueError("只能撤销该基金最新一笔未撤销的交易")
+        funds = _funds()
+        f = next((x for x in funds if x.get("code") == t.get("code")), None)
+        if not f:
+            raise ValueError("自选列表中已找不到该基金，无法撤销")
+        prof = dict(_profile())
+        cur_cash = round(_to_float(prof.get("cash_amount"), 0.0) or 0.0, 2)
+        cash = round(cur_cash + (float(t.get("before_cash") or 0) - float(t.get("after_cash") or 0)), 2)
+        backup = _backup_before_trade("revoke")
+        f["shares"] = round(float(t.get("before_shares") or 0), 2)
+        f["cost"] = round(float(t.get("before_cost") or 0), 4)
+        f["updated_at"] = _now_str()
+        t["undone"] = True
+        t["undone_at"] = _now_str()
+        prof["cash_amount"] = cash
+        _write("funds.json", funds)
+        _write("profile.json", prof)
+        _write("trades.json", trades)
+        return {"ok": True, "revoked": t, "cash_after": cash, "backup": backup}
 
 
 # --------------------------------------------------------------------------- extension
@@ -1314,7 +1504,7 @@ def setup(registrar: BackendExtensionRegistrar) -> None:
                 "after": {"baskets": rows_after, "total_market_value": new_mv, "cash_amount": cash_after, "cash_pct": info_after.get("cash_pct"), "invested_pct": info_after.get("invested_pct"), "total_assets": info_after.get("total_assets")},
                 "applied": applied,
                 "cash_shortfall": cash_after < 0,
-                "note": "仅为假设测算，不会修改 funds.json 与现金余额；如决定执行，请在交易所/平台操作后手工更新持仓份额与成本。",
+                "note": "仅为假设测算，不会修改持仓；如决定执行，请到页面顶部「调仓操作台」录入并确认执行（会更新份额、成本与现金并记流水，可撤销）。",
             }
         )
 
@@ -1325,6 +1515,35 @@ def setup(registrar: BackendExtensionRegistrar) -> None:
         with LOCK:
             _write("advices.json", [a for a in _read("advices.json", []) if str(a["id"]) != str(aid)])
         return {"ok": True}
+
+    # ---------- 调仓操作台（真实交易：改份额/成本/现金 + 流水）
+    @router.get("/trades")
+    def trades_list(limit: int = Query(100)) -> dict:
+        items = list(reversed(_trades()))[: max(1, min(limit, 500))]
+        prof = _profile()
+        return {"ok": True, "items": items, "cash_amount": round(_to_float(prof.get("cash_amount"), 0.0) or 0.0, 2)}
+
+    @router.post("/trades/execute")
+    async def trades_execute(request: Request) -> JSONResponse:
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            body = {}
+        try:
+            return JSONResponse(execute_trades(body))
+        except ValueError as e:
+            return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+
+    @router.post("/trades/revoke")
+    async def trades_revoke(request: Request) -> JSONResponse:
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            body = {}
+        try:
+            return JSONResponse(revoke_trade(body.get("id")))
+        except ValueError as e:
+            return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
 
     @router.get("/export/daily")
     def export_daily_api() -> dict:

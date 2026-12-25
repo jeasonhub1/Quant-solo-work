@@ -26,6 +26,7 @@ interface Summary {
   total_day_pnl?: number | null; total_day_pnl_pct?: number | null; day_pnl_date?: string | null
   day_pnl_covered?: number; day_pnl_estimated_count?: number; day_pnl_pending?: string[]
   cash_amount?: number; cash_pct?: number | null; total_assets?: number; invested_pct?: number | null
+  cash_available?: number; pending_cash?: number; pending_count?: number; pending_sell_count?: number; pending_buy_count?: number; pending_next_date?: string | null
 }
 interface BasketRow {
   group: string; amount: number; actual_pct: number | null; target_pct: number | null; diff_pt: number | null; is_watch?: boolean
@@ -650,7 +651,7 @@ export function FundDesk() {
               c: upDown(summary?.total_day_pnl),
               sub: summary ? `${summary.total_day_pnl_pct == null ? '' : `${sign(summary.total_day_pnl_pct)}% · `}已覆盖 ${summary.day_pnl_covered ?? 0}/${summary.count} 只${(summary.day_pnl_estimated_count || 0) > 0 ? `（${summary.day_pnl_estimated_count} 只估算）` : ''}` : '',
             },
-            { k: '现金', v: `${fmtMoney(summary?.cash_amount)}${summary?.cash_pct != null ? ` · ${fmt(summary.cash_pct, 1)}%` : ''}`, c: '', sub: '' },
+            { k: '现金', v: `${fmtMoney(summary?.cash_amount)}${summary?.cash_pct != null ? ` · ${fmt(summary.cash_pct, 1)}%` : ''}`, c: '', sub: summary ? `可用 ${fmtMoney(summary.cash_available ?? summary.cash_amount)}${(summary.pending_cash || 0) > 0 ? ` · 在途 ${fmtMoney(summary.pending_cash)}（${summary.pending_sell_count ?? 0} 笔待确认）` : (summary.pending_count ? ` · ${summary.pending_count} 笔待确认` : '')}` : '' },
             { k: '浮动盈亏', v: fmtMoney(summary?.total_pnl), c: upDown(summary?.total_pnl), sub: '' },
             { k: '累计收益率', v: summary?.total_pnl_pct == null ? '—' : `${sign(summary.total_pnl_pct)}%`, c: upDown(summary?.total_pnl_pct), sub: '' },
             { k: '自选数量 / 仓位', v: `${summary?.count ?? '—'} 只${summary?.invested_pct != null ? ` · ${fmt(summary.invested_pct, 1)}%` : ''}`, c: '', sub: '' },
@@ -664,7 +665,7 @@ export function FundDesk() {
         </div>
 
         {/* 调仓操作台：独立的真实调仓区域（更新份额/成本/现金 + 交易流水） */}
-        <TradeDesk funds={funds} cash={summary?.cash_amount} toast={toast} onDone={refreshAfterTrade} />
+        <TradeDesk funds={funds} cash={summary?.cash_available ?? summary?.cash_amount} pendingCash={summary?.pending_cash ?? 0} toast={toast} onDone={refreshAfterTrade} />
 
         {/* 篮子配置 vs 目标方案 */}
         {baskets.length > 0 && (

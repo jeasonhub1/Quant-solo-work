@@ -803,7 +803,14 @@ def enrich_funds() -> dict:
     cov_mv = sum(x["market_value"] for x in day_cov if x.get("market_value") is not None)
     cov_prev_mv = cov_mv - total_day_pnl
     total_day_pnl_pct = round(total_day_pnl / cov_prev_mv * 100, 2) if (day_cov and cov_prev_mv > 0) else None
-    baskets, profile = _basket_allocation(out, total_mv)
+    st = _settlement_stats()
+    cash_avail = round(_to_float(_profile().get("cash_amount"), 0.0) or 0.0, 2)
+    pending_cash = st["pending_cash"]
+    # 含现金总资产口径：现金 = 可用现金 + 在途赎回款（在途资金仍属于现金类，只是暂不可用）
+    baskets, profile = _basket_allocation(out, total_mv, cash_override=round(cash_avail + pending_cash, 2))
+    profile["cash_available"] = cash_avail
+    profile["pending_cash"] = pending_cash
+    profile["pending_count"] = st["pending_count"]
     return {
         "funds": out,
         "baskets": baskets,
@@ -823,6 +830,12 @@ def enrich_funds() -> dict:
             "day_pnl_pending": [x["code"] for x in out if x.get("day_pnl") is None and (x.get("shares") or 0) > 0],
             "cash_amount": profile["cash_amount"],
             "cash_pct": profile["cash_pct"],
+            "cash_available": cash_avail,
+            "pending_cash": pending_cash,
+            "pending_count": st["pending_count"],
+            "pending_sell_count": st["pending_sell_count"],
+            "pending_buy_count": st["pending_buy_count"],
+            "pending_next_date": st["pending_next_date"],
             "total_assets": profile["total_assets"],
             "invested_pct": profile["invested_pct"],
             "missing_price": [x["code"] for x in out if x["price"] is None],
@@ -914,7 +927,7 @@ def export_daily() -> dict:
         "strategy": get_strategy()["content"],
         "strategy_updated_at": get_strategy()["updated_at"],
         "recent_trades": [
-            {k: t.get(k) for k in ("id", "trade_date", "code", "name", "side", "amount", "shares_delta", "price", "fee", "note")}
+            {k: t.get(k) for k in ("id", "trade_date", "code", "name", "side", "amount", "shares_delta", "price", "fee", "note", "status", "settle_stage", "expected_date", "confirmed_at")}
             for t in _trades()[-8:]
             if not t.get("undone")
         ],
@@ -1136,6 +1149,83 @@ def _trade_price_ref(code: str) -> float | None:
         return None
 
 
+def _add_trading_days(date_str: str, days: int) -> str:
+    """从 date_str 起往后数 days 个交易日（仅跳周末，不含法定节假日），返回 YYYY-MM-DD。"""
+    try:
+        d = datetime.strptime(str(date_str)[:10], "%Y-%m-%d").date()
+    except Exception:  # noqa: BLE001
+        d = _now().date()
+    steps = 0
+    while steps < max(0, int(days)):
+        d += timedelta(days=1)
+        if d.weekday() < 5:
+            steps += 1
+    return d.strftime("%Y-%m-%d")
+
+
+_QDII_KEYS = ("QDII", "纳斯达克", "标普", "美国", "全球", "海外", "恒生", "港股", "日经", "德国", "法国", "越南", "印度", "中概", "亚太", "新兴市场", "原油", "石油", "美元债")
+_MONEY_KEYS = ("货币", "同业存单", "短融", "现金", "理财")
+
+
+def _settlement_plan(fund: dict, side: str, trade_date: str) -> dict:
+    """按基金类型/篮子估算在途天数（T+N 交易日，仅作预计，到账以用户确认为准）：
+    - 买入：份额确认 T+1（QDII 等 T+2；场内 ETF T+1）
+    - 卖出：货币/短债类 T+1；场内 ETF T+1；债/固收+ T+2；黄金/A股权益 T+3；QDII/美股/海外等 T+7
+    """
+    name = str(fund.get("name") or "")
+    name_u = name.upper()
+    basket = str(fund.get("basket") or "")
+    is_etf = fund.get("category") == "etf"
+    is_qdii = any(k.upper() in name_u for k in _QDII_KEYS) or basket == "美股"
+    is_money = any(k in name for k in _MONEY_KEYS)
+    is_bond = basket == "债/固收+" or ("债" in name or "固收" in name)
+    if side == "buy":
+        n = 2 if (is_qdii and not is_etf) else 1
+        stage = "份额确认"
+    else:
+        stage = "资金到账"
+        if is_etf:
+            n = 1
+        elif is_money:
+            n = 1
+        elif is_qdii:
+            n = 7
+        elif is_bond:
+            n = 2
+        elif basket == "黄金":
+            n = 3
+        else:
+            n = 3
+    return {"expected_days": n, "expected_date": _add_trading_days(trade_date, n), "settle_stage": stage}
+
+
+def pending_cash_amount() -> float:
+    """在途回款：已卖出但用户尚未确认到账的净额（成交金额 − 手续费），不计入可用现金但计入总资产/现金口径。"""
+    total = 0.0
+    for t in _trades():
+        if t.get("undone"):
+            continue
+        if t.get("side") == "sell" and t.get("status") == "pending":
+            total += float(t.get("cash_delta_on_settle") if t.get("cash_delta_on_settle") is not None else ((t.get("amount") or 0) - (t.get("fee") or 0)))
+    return round(total, 2)
+
+
+def _settlement_stats() -> dict:
+    """在途交易统计（给摘要与前端展示用）。"""
+    pending = [t for t in _trades() if not t.get("undone") and t.get("status") == "pending"]
+    sells = [t for t in pending if t.get("side") == "sell"]
+    buys = [t for t in pending if t.get("side") == "buy"]
+    dates = sorted([t.get("expected_date") for t in pending if t.get("expected_date")])
+    return {
+        "pending_count": len(pending),
+        "pending_sell_count": len(sells),
+        "pending_buy_count": len(buys),
+        "pending_cash": pending_cash_amount(),
+        "pending_buy_amount": round(sum(float(t.get("amount") or 0) + float(t.get("fee") or 0) for t in buys), 2),
+        "pending_next_date": dates[0] if dates else None,
+    }
+
+
 def execute_trades(payload: dict) -> dict:
     """执行一组真实调仓（买入/卖出），原子写入 funds.json（份额/成本）+ profile.json（现金）+ trades.json（流水）。"""
     raw = payload.get("trades") if isinstance(payload, dict) else None
@@ -1197,7 +1287,8 @@ def execute_trades(payload: dict) -> dict:
                     raise ValueError(f"第 {i} 笔「{fname}」买入份额计算结果为 0，请检查输入")
                 new_shares = round(old_shares + shares_delta, 2)
                 new_cost = round((old_shares * old_cost + amount + fee) / new_shares, 4) if new_shares > 0 else old_cost
-                cash_delta = -round(amount + fee, 2)
+                cash_delta_imm = -round(amount + fee, 2)
+                cash_delta_settle = 0.0
             else:
                 if mode == "amount":
                     shares_delta = round(val / price, 2)
@@ -1216,14 +1307,18 @@ def execute_trades(payload: dict) -> dict:
                 shares_delta = round(min(shares_delta, old_shares), 2)
                 new_shares = round(max(old_shares - shares_delta, 0.0), 2)
                 new_cost = old_cost
-                cash_delta = round(amount - fee, 2)
-            cash = round(cash + cash_delta, 2)
+                # 卖出：赎回款到账前不计入可用现金（记在途），用户确认到账后才加到 cash_amount
+                cash_delta_imm = 0.0
+                cash_delta_settle = round(amount - fee, 2)
+            cash = round(cash + cash_delta_imm, 2)
             if cash < -0.005:
-                raise ValueError(f"第 {i} 笔「{fname}」执行后现金为 {cash:.2f} 元（不足），请检查买入金额/手续费")
+                raise ValueError(f"第 {i} 笔「{fname}」执行后可用现金为 {cash:.2f} 元（不足），请检查买入金额/手续费（在途赎回款未到账不可用）")
+            tdate = str(rt.get("trade_date") or date_default).strip() or date_default
+            plan = _settlement_plan(f, side, tdate)
             rec = {
                 "id": next_id,
                 "created_at": ts,
-                "trade_date": (str(rt.get("trade_date") or date_default).strip() or date_default),
+                "trade_date": tdate,
                 "code": code,
                 "name": fname,
                 "basket": f.get("basket") or "",
@@ -1237,10 +1332,18 @@ def execute_trades(payload: dict) -> dict:
                 "note": str(rt.get("note") or "").strip()[:200],
                 "before_shares": old_shares,
                 "before_cost": old_cost,
-                "before_cash": round(cash - cash_delta, 2),
+                "before_cash": round(cash - cash_delta_imm, 2),
                 "after_shares": new_shares,
                 "after_cost": new_cost,
                 "after_cash": cash,
+                "cash_delta_immediate": cash_delta_imm,
+                "cash_delta_on_settle": cash_delta_settle,
+                # 在途 / 到账：买入=份额确认，卖出=资金到账；均由用户在交易记录里点「确认到账」
+                "status": "pending",
+                "settle_stage": plan["settle_stage"],
+                "expected_days": plan["expected_days"],
+                "expected_date": plan["expected_date"],
+                "confirmed_at": None,
                 "undone": False,
             }
             next_id += 1
@@ -1281,7 +1384,12 @@ def revoke_trade(trade_id) -> dict:
             raise ValueError("自选列表中已找不到该基金，无法撤销")
         prof = dict(_profile())
         cur_cash = round(_to_float(prof.get("cash_amount"), 0.0) or 0.0, 2)
-        cash = round(cur_cash + (float(t.get("before_cash") or 0) - float(t.get("after_cash") or 0)), 2)
+        confirmed = t.get("status") != "pending"
+        settle = float(t.get("cash_delta_on_settle") or 0.0)
+        # 回滚：立即现金差额 + (已确认到账的卖出回款要扣回)
+        cash = round(cur_cash + (float(t.get("before_cash") or 0) - float(t.get("after_cash") or 0)) - (settle if confirmed else 0.0), 2)
+        if cash < -0.005:
+            raise ValueError(f"撤销后可用现金为 {cash:.2f} 元（不足，回款可能已用于买入），请先撤销相关买入交易")
         backup = _backup_before_trade("revoke")
         f["shares"] = round(float(t.get("before_shares") or 0), 2)
         f["cost"] = round(float(t.get("before_cost") or 0), 4)
@@ -1293,6 +1401,43 @@ def revoke_trade(trade_id) -> dict:
         _write("profile.json", prof)
         _write("trades.json", trades)
         return {"ok": True, "revoked": t, "cash_after": cash, "backup": backup}
+
+
+def confirm_trades(ids) -> dict:
+    """用户确认到账：买入=确认份额到账（不改现金）；卖出=赎回到账，把净额加到可用现金。可批量。"""
+    id_list = ids if isinstance(ids, list) else [ids]
+    id_list = [str(x).strip() for x in id_list if str(x).strip()]
+    if not id_list:
+        raise ValueError("缺少要确认到账的交易 id")
+    with LOCK:
+        trades = _trades()
+        prof = dict(_profile())
+        cash = round(_to_float(prof.get("cash_amount"), 0.0) or 0.0, 2)
+        ts = _now_str()
+        done: list[dict] = []
+        for tid in id_list:
+            t = next((x for x in trades if str(x.get("id")) == tid), None)
+            if not t:
+                raise ValueError(f"交易 #{tid} 不存在")
+            if t.get("undone"):
+                raise ValueError(f"交易 #{tid} 已撤销，无法确认到账")
+            if t.get("status") != "pending":
+                continue
+            t["status"] = "confirmed"
+            t["confirmed_at"] = ts
+            if t.get("side") == "sell":
+                settle = t.get("cash_delta_on_settle")
+                if settle is None:
+                    settle = float(t.get("amount") or 0) - float(t.get("fee") or 0)
+                cash = round(cash + float(settle), 2)
+            done.append(t)
+        backup = None
+        if done:
+            backup = _backup_before_trade("confirm")
+            prof["cash_amount"] = cash
+            _write("profile.json", prof)
+            _write("trades.json", trades)
+        return {"ok": True, "confirmed": done, "cash_available": round(cash, 2), "pending_cash": pending_cash_amount(), "backup": backup}
 
 
 # --------------------------------------------------------------------------- extension
@@ -1521,7 +1666,26 @@ def setup(registrar: BackendExtensionRegistrar) -> None:
     def trades_list(limit: int = Query(100)) -> dict:
         items = list(reversed(_trades()))[: max(1, min(limit, 500))]
         prof = _profile()
-        return {"ok": True, "items": items, "cash_amount": round(_to_float(prof.get("cash_amount"), 0.0) or 0.0, 2)}
+        st = _settlement_stats()
+        return {
+            "ok": True,
+            "items": items,
+            "cash_amount": round(_to_float(prof.get("cash_amount"), 0.0) or 0.0, 2),
+            "pending_cash": st["pending_cash"],
+            "pending_count": st["pending_count"],
+        }
+
+    @router.post("/trades/confirm")
+    async def trades_confirm(request: Request) -> JSONResponse:
+        try:
+            body = await request.json()
+        except Exception:  # noqa: BLE001
+            body = {}
+        try:
+            ids = body.get("ids") if isinstance(body.get("ids"), list) else [body.get("id")]
+            return JSONResponse(confirm_trades(ids))
+        except ValueError as e:
+            return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
 
     @router.post("/trades/execute")
     async def trades_execute(request: Request) -> JSONResponse:

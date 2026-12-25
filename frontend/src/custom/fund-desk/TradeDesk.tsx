@@ -9,6 +9,7 @@ import { cn } from '@/lib/cn'
 export interface TradeFund {
   code: string
   name: string
+  category?: string
   basket?: string | null
   watch?: boolean
   shares: number
@@ -38,8 +39,50 @@ export interface TradeRec {
   after_shares: number
   after_cost: number
   after_cash: number
+  cash_delta_immediate?: number
+  cash_delta_on_settle?: number
+  status?: 'pending' | 'confirmed'
+  settle_stage?: string
+  expected_days?: number
+  expected_date?: string
+  confirmed_at?: string | null
   undone?: boolean
   undone_at?: string
+}
+
+const QDII_KEYS = ['QDII', '纳斯达克', '标普', '美国', '全球', '海外', '恒生', '港股', '日经', '德国', '法国', '越南', '印度', '中概', '亚太', '新兴市场', '原油', '石油', '美元债']
+const MONEY_KEYS = ['货币', '同业存单', '短融', '现金', '理财']
+
+/** 与后端 _add_trading_days 同口径：从 dateStr 起数 days 个交易日（只跳周末）。 */
+function addTradingDays(dateStr: string, days: number): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(dateStr || '')
+  const d = m ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])) : new Date()
+  let steps = 0
+  while (steps < Math.max(0, days)) {
+    d.setDate(d.getDate() + 1)
+    const w = d.getDay()
+    if (w !== 0 && w !== 6) steps++
+  }
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`
+}
+
+/** 与后端 _settlement_plan 同口径的预计到账日（T+N 交易日，仅周末，不含法定节假日）。 */
+function settlePlan(f: TradeFund, side: 'buy' | 'sell', tradeDate: string): { days: number; date: string } {
+  const name = f.name || ''
+  const upper = name.toUpperCase()
+  const basket = f.basket || ''
+  const isEtf = f.category === 'etf'
+  const isQdii = QDII_KEYS.some(k => upper.includes(k.toUpperCase())) || basket === '美股'
+  const isMoney = MONEY_KEYS.some(k => name.includes(k))
+  const isBond = basket === '债/固收+' || name.includes('债') || name.includes('固收')
+  let days: number
+  if (side === 'buy') days = isQdii && !isEtf ? 2 : 1
+  else if (isEtf || isMoney) days = 1
+  else if (isQdii) days = 7
+  else if (isBond) days = 2
+  else days = 3
+  return { days, date: addTradingDays(tradeDate || todayStr(), days) }
 }
 
 interface PendingTrade {
@@ -120,9 +163,12 @@ function calcOne(f: TradeFund, side: 'buy' | 'sell', mode: PendingTrade['mode'],
   return { sharesDelta, amount, cashDelta: r2(amount - fe), newShares: r2(Math.max(held - sharesDelta, 0)), newCost: cost0 }
 }
 
-export function TradeDesk({ funds, cash, onDone, toast }: {
+export function TradeDesk({ funds, cash, pendingCash = 0, onDone, toast }: {
   funds: TradeFund[]
+  /** 可用现金（不含在途赎回款） */
   cash: number | undefined
+  /** 在途回款合计（已卖出未确认到账） */
+  pendingCash?: number
   onDone: () => Promise<unknown> | void
   toast: (msg: string) => void
 }) {
@@ -181,8 +227,14 @@ export function TradeDesk({ funds, cash, onDone, toast }: {
     const res = calcOne(curFund, side, side === 'buy' && mode === 'ratio' ? 'amount' : mode, Number(val), Number(price), Number(fee || 0))
     const cashAfter = r2(projected.cash + res.cashDelta)
     const error = res.error || (cashAfter < -0.005 ? `执行后现金为 ${fmtY(cashAfter)}（不足）` : undefined)
-    return { ...res, cashAfter, error }
-  }, [curFund, side, mode, val, price, fee, projected.cash])
+    const plan = settlePlan(curFund, side, tradeDate)
+    return { ...res, cashAfter, error, plan }
+  }, [curFund, side, mode, val, price, fee, projected.cash, tradeDate])
+
+  const pendingRecs = useMemo(() => trades.filter(t => !t.undone && t.status === 'pending'), [trades])
+  const pendingSellCount = pendingRecs.filter(t => t.side === 'sell').length
+  const pendingBuyCount = pendingRecs.length - pendingSellCount
+  const today = todayStr()
 
   const pendingSummary = useMemo(() => {
     let buy = 0, sell = 0
@@ -218,9 +270,10 @@ export function TradeDesk({ funds, cash, onDone, toast }: {
     const lines = pending.map(t => {
       const f = funds.find(x => x.code === t.code)
       const unit = t.mode === 'ratio' ? `${t.value}%` : t.mode === 'shares' ? `${t.value} 份` : `¥${t.value}`
-      return `${t.side === 'buy' ? '买入' : '卖出'} ${f?.name || t.code}（${t.code}） ${unit} @ ${t.price}${t.fee ? ` 费 ${t.fee} 元` : ''}`
+      const plan = f ? `（T+${settlePlan(f, t.side, t.trade_date).days} 预计 ${settlePlan(f, t.side, t.trade_date).date} ${t.side === 'sell' ? '回款到账' : '份额确认'}）` : ''
+      return `${t.side === 'buy' ? '买入' : '卖出'} ${f?.name || t.code}（${t.code}） ${unit} @ ${t.price}${t.fee ? ` 费 ${t.fee} 元` : ''}${plan}`
     })
-    const msg = `确认执行以下 ${pending.length} 笔真实调仓？\n\n${lines.join('\n')}\n\n执行后将更新持仓份额、成本与现金余额（操作前自动备份，可撤销该基金最新一笔）。`
+    const msg = `确认执行以下 ${pending.length} 笔真实调仓？\n\n${lines.join('\n')}\n\n买入立即扣可用现金；卖出回款先记为在途，到账后在右侧交易记录点「确认到账」才计入可用现金。操作前自动备份。`
     if (!window.confirm(msg)) return
     setBusy(true)
     try {
@@ -238,6 +291,31 @@ export function TradeDesk({ funds, cash, onDone, toast }: {
       await Promise.all([loadTrades(), Promise.resolve(onDone())])
     } catch (e: any) {
       toast(`调仓失败：${e.message}`)
+    } finally { setBusy(false) }
+  }
+
+  const confirmArrival = async (ids: number[]) => {
+    if (!ids.length || busy) return
+    const targets = trades.filter(t => ids.includes(t.id) && t.status === 'pending' && !t.undone)
+    if (!targets.length) return
+    const lines = targets.map(t => {
+      const settle = t.cash_delta_on_settle ?? (t.amount - t.fee)
+      return t.side === 'sell'
+        ? `已收到卖出回款：${t.name}（${t.code}） ${fmtY(settle)}（预计 ${t.expected_date || '—'} 到账，T+${t.expected_days ?? '?'}）`
+        : `已确认买入份额到账：${t.name}（${t.code}） ${fmtN(Math.abs(t.shares_delta))} 份（预计 ${t.expected_date || '—'} 确认，T+${t.expected_days ?? '?'}）`
+    })
+    const tail = targets.some(t => t.side === 'sell') ? '\n\n卖出回款确认后将计入可用现金。' : ''
+    if (!window.confirm(`确认以下 ${targets.length} 笔已到账？\n\n${lines.join('\n')}${tail}`)) return
+    setBusy(true)
+    try {
+      const j = await req<{ confirmed: TradeRec[]; cash_available: number }>('/trades/confirm', {
+        method: 'POST',
+        body: JSON.stringify({ ids: targets.map(t => t.id) }),
+      })
+      toast(`已确认到账 ${j.confirmed.length} 笔，可用现金 ${fmtY(j.cash_available)}`)
+      await Promise.all([loadTrades(), Promise.resolve(onDone())])
+    } catch (e: any) {
+      toast(`确认到账失败：${e.message}`)
     } finally { setBusy(false) }
   }
 
@@ -271,7 +349,12 @@ export function TradeDesk({ funds, cash, onDone, toast }: {
           调仓操作台
           <span className="ml-1.5 text-[11px] font-normal text-muted">真实调仓 · 确认后更新持仓份额、成本与现金，写入交易流水（操作前自动备份）</span>
         </h2>
-        <span className="text-[11px] text-muted">当前现金 <span className="font-mono text-foreground">{fmtY(projected.cash)}</span>{pending.length > 0 && <>（原 {fmtY(cashBase)}，含待执行）</>}</span>
+        <span className="text-[11px] text-muted">
+          可用现金 <span className="font-mono text-foreground">{fmtY(projected.cash)}</span>
+          {pendingCash > 0 && <> · 在途回款 <span className="font-mono text-amber-500">{fmtY(pendingCash)}</span>（{pendingSellCount} 笔待确认到账）</>}
+          {pendingCash === 0 && pendingBuyCount > 0 && <> · 待确认份额 {pendingBuyCount} 笔</>}
+          {pending.length > 0 && <>（原 {fmtY(cashBase)}，含待执行）</>}
+        </span>
       </div>
 
       <div className="grid grid-cols-1 gap-3 p-3 lg:grid-cols-[1.2fr_1fr]">
@@ -367,6 +450,17 @@ export function TradeDesk({ funds, cash, onDone, toast }: {
                   <span>成本价 <span className="font-mono text-foreground">{fmtN(curFund!.cost, 4)} → {fmtN(preview.newCost, 4)}</span></span>
                   <span>当前市值 <span className="font-mono text-foreground">{fmtN((curFund!.shares || 0) * (fund.price ?? 0))}</span>（按现价）</span>
                 </div>
+                <div className="flex flex-wrap gap-x-4 gap-y-0.5">
+                  {side === 'sell' ? (
+                    <span className="text-amber-600 dark:text-amber-400">
+                      卖出回款 <b className="font-mono">{fmtY(r2(preview.amount - r2(Number(fee || 0))))}</b> 先记为在途，不计入可用现金；预计 <b className="font-mono">T+{preview.plan.days}</b> 于 <b className="font-mono">{preview.plan.date}</b> 到账，到账后请在右侧点「确认到账」
+                    </span>
+                  ) : (
+                    <span className="text-muted">
+                      买入立即扣减可用现金；份额预计 <b className="font-mono">T+{preview.plan.days}</b> 于 <b className="font-mono">{preview.plan.date}</b> 确认到账
+                    </span>
+                  )}
+                </div>
                 {preview.error && <div className="text-rose-400">⚠ {preview.error}</div>}
               </div>
             )}
@@ -418,15 +512,32 @@ export function TradeDesk({ funds, cash, onDone, toast }: {
             </div>
           )}
           <div className="text-[10.5px] leading-relaxed text-muted">
-            口径：场外基金按「确认金额 ÷ 成交净值」折算份额（份额保留 2 位小数）；买入成本 =（原份额×原成本 + 成交金额 + 手续费）÷ 新份额；卖出不改变成本价，现金 = 成交金额 − 手续费。执行是全有或全无：任一笔校验失败（如现金不足、超卖）则全部不写入。
+            口径：场外基金按「确认金额 ÷ 成交净值」折算份额（份额保留 2 位小数）；买入成本 =（原份额×原成本 + 成交金额 + 手续费）÷ 新份额；卖出不改变成本价。买入立即扣可用现金，份额待确认；卖出回款先记在途，用户确认到账后才计入可用现金（总资产口径含在途）。到账天数按基金类型估算 T+N 交易日（货币/场内 ETF T+1、债券 T+2、黄金/权益 T+3、QDII/美股 T+7，仅跳周末不含节假日），实际以基金公司为准，到账后点「确认到账」。执行全有或全无。
           </div>
         </div>
 
         {/* ---------------- 右：交易记录 ---------------- */}
         <div className="min-w-0">
-          <div className="mb-1 flex items-center justify-between">
-            <div className="text-xs font-medium text-foreground">交易记录 <span className="text-[11px] font-normal text-muted">（最近 100 笔，仅该基金最新一笔可撤销）</span></div>
+          <div className="mb-1 flex flex-wrap items-center justify-between gap-1">
+            <div className="text-xs font-medium text-foreground">交易记录与到账确认 <span className="text-[11px] font-normal text-muted">（最近 100 笔；点「确认到账」登记实际到账）</span></div>
           </div>
+          {pendingRecs.length > 0 && (
+            <div className="mb-1.5 flex flex-wrap items-center gap-2 rounded-btn border border-amber-400/40 bg-amber-400/10 px-2.5 py-1.5 text-[11px]">
+              <span>
+                ⏳ 在途 {pendingRecs.length} 笔
+                {pendingSellCount > 0 && <>：卖出回款 <b className="font-mono text-amber-600 dark:text-amber-400">{fmtY(pendingCash)}</b> 未到账（不计入可用现金）</>}
+                {pendingBuyCount > 0 && <>{pendingSellCount > 0 ? '；' : '：'}买入待确认份额 <b>{pendingBuyCount}</b> 笔</>}
+              </span>
+              <button
+                type="button"
+                onClick={() => void confirmArrival(pendingRecs.map(t => t.id))}
+                disabled={busy}
+                className="ml-auto cursor-pointer rounded-btn bg-accent px-2 py-0.5 text-[11px] font-medium text-white hover:bg-accent/90 disabled:opacity-50"
+              >
+                全部确认到账
+              </button>
+            </div>
+          )}
           <div className="max-h-[340px] overflow-auto rounded-btn border border-border">
             <table className="w-full text-[11px]">
               <thead className="sticky top-0 bg-elevated text-muted">
@@ -446,22 +557,48 @@ export function TradeDesk({ funds, cash, onDone, toast }: {
                 )}
                 {trades.map(t => (
                   <tr key={t.id} className={cn('border-t border-border/50', t.undone && 'opacity-45')}>
-                    <td className="whitespace-nowrap px-2 py-1 font-mono text-muted">{t.trade_date}</td>
+                    <td className="whitespace-nowrap px-2 py-1 align-top font-mono text-muted">
+                      <div>{t.trade_date}</div>
+                      {t.undone ? (
+                        <div className="font-sans text-[10px] text-muted">已撤销</div>
+                      ) : t.status === 'pending' ? (
+                        <div
+                          className={cn('font-sans text-[10px] font-medium', (t.expected_date || '') <= today ? 'text-rose-400' : 'text-amber-500')}
+                          title={`T+${t.expected_days ?? '?'} 交易日，预计 ${t.expected_date || '—'} ${t.side === 'sell' ? '资金到账' : '份额确认'}（仅跳周末，不含节假日；以基金公司为准）`}
+                        >
+                          {(t.expected_date || '') <= today ? '已到预计' : '预计'} {t.expected_date ? t.expected_date.slice(5) : '—'} {t.side === 'sell' ? '到账' : '确认'}
+                        </div>
+                      ) : (
+                        <div className="font-sans text-[10px] text-emerald-500" title={`确认到账时间 ${t.confirmed_at || ''}`}>
+                          已{t.side === 'sell' ? '到账' : '确认'}{t.confirmed_at ? ` ${t.confirmed_at.slice(5, 16)}` : ''}
+                        </div>
+                      )}
+                    </td>
                     <td className="px-2 py-1">
                       <div className="max-w-[150px] truncate" title={`${t.name}（${t.code}）`}>{t.name}<span className="ml-1 text-muted">{t.code}</span></div>
                       <span className={cn('rounded px-1 py-px text-[10px] font-medium', t.side === 'buy' ? 'bg-bull/15 text-bull' : 'bg-bear/15 text-bear')}>{t.side === 'buy' ? '买入' : '卖出'}</span>
-                      {t.undone && <span className="ml-1 text-[10px] text-muted">已撤销</span>}
                     </td>
                     <td className="whitespace-nowrap px-2 py-1 text-right font-mono">{fmtY(t.amount)}{t.fee ? <div className="text-[10px] text-muted">费 {fmtN(t.fee)}</div> : null}</td>
                     <td className={cn('whitespace-nowrap px-2 py-1 text-right font-mono', t.side === 'buy' ? 'text-bull' : 'text-bear')}>{t.side === 'buy' ? '+' : '-'}{fmtN(Math.abs(t.shares_delta))}</td>
                     <td className="whitespace-nowrap px-2 py-1 text-right font-mono">{fmtN(t.price, 4)}</td>
                     <td className="max-w-[140px] truncate px-2 py-1 text-muted" title={t.note || ''}>{t.note || '—'}</td>
                     <td className="whitespace-nowrap px-2 py-1 text-right">
-                      {!t.undone && latestActiveIdByCode[t.code] === t.id ? (
-                        <button type="button" onClick={() => void revoke(t)} disabled={busy} className="cursor-pointer rounded-btn border border-border px-1.5 py-0.5 text-[10.5px] text-muted hover:border-bear/50 hover:text-bear disabled:opacity-40">撤销</button>
-                      ) : (
-                        <span className="text-[10px] text-muted">—</span>
-                      )}
+                      <div className="flex items-center justify-end gap-1">
+                        {!t.undone && t.status === 'pending' && (
+                          <button
+                            type="button"
+                            onClick={() => void confirmArrival([t.id])}
+                            disabled={busy}
+                            title={t.side === 'sell' ? `赎回款 ${fmtY(t.cash_delta_on_settle ?? (t.amount - t.fee))} 实际到账后点击` : '份额实际确认后点击'}
+                            className="cursor-pointer rounded-btn border border-accent/50 bg-accent/10 px-1.5 py-0.5 text-[10.5px] font-medium text-accent hover:bg-accent/20 disabled:opacity-40"
+                          >
+                            确认到账
+                          </button>
+                        )}
+                        {!t.undone && latestActiveIdByCode[t.code] === t.id && (
+                          <button type="button" onClick={() => void revoke(t)} disabled={busy} className="cursor-pointer rounded-btn border border-border px-1.5 py-0.5 text-[10.5px] text-muted hover:border-bear/50 hover:text-bear disabled:opacity-40">撤销</button>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}

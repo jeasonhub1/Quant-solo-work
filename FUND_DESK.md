@@ -247,3 +247,11 @@
 - 事实包：`export_daily` 增 `recent_trades`（最近 8 笔未撤销交易的关键字段），`fund_desk_dsh._compact_facts` 与 `dsh_chat._fund_facts_compact` 保留最近 5 笔，dsh 基金提示词说明 recent_trades 为真实调仓记录，AI 判断持仓变化以此为准。
 - 前端：新建 `frontend/src/custom/fund-desk/TradeDesk.tsx`，在基金工作台汇总卡片下方、六篮子配置上方渲染「调仓操作台」：左侧选择基金 → 买入/卖出（卖出支持按金额 / 份额 / 持仓比例，如卖出 1/3 填 33.33）→ 自动带出参考净值可改 → 预估份额变动/金额/现金/调仓后份额与成本 → 可连续加入「本次调仓清单」（多笔再平衡）→ 确认执行（浏览器 confirm 列出每笔明细）；右侧为交易记录表（日期、基金/方向、金额、份额变动、成交价、备注，最新一笔未撤销的可撤销）。执行后刷新 funds/indices 并回读流水。
 - 单测（临时 DATA_DIR 副本）：021533 卖出 33.33% → 份额 993.54→662.39、现金 25803.2→26134.35；买入 1000 元费 1.5 → 现金 25132.85、成本按加权更新；超卖/现金不足被拒；撤销后份额成本现金完全恢复；重复撤销被拒。真实数据未在测试中修改。
+
+## 调仓到账时间与确认到账（2026-12-25）
+
+- 每笔交易执行后记录 `status:"pending"` + 预计到账日（`settle_stage`/`expected_days`/`expected_date`/`confirmed_at`），按基金类型/篮子估算 T+N 交易日（只跳周末，不含法定节假日）：买入份额确认 T+1（QDII/美股 T+2）；卖出资金到账：货币/同业存单/短融/场内 ETF T+1、债/固收+ T+2、黄金/A股权益 T+3、QDII/美股 T+7（`fund_desk._settlement_plan` / `_add_trading_days`，前端 `TradeDesk.tsx` 的 `settlePlan` 同口径预估）。
+- 现金口径拆分：买入立即扣「可用现金」；卖出不立即加现金，回款记入「在途回款」`pending_cash`（`amount - fee`，`pending_cash_amount()` 统计未撤销且 pending 的卖出），`enrich_funds` 以 `cash_override = 可用现金 + 在途` 参与六篮子/总资产计算，summary 新增 `cash_available`/`pending_cash`/`pending_count`/`pending_sell_count`/`pending_buy_count`/`pending_next_date`；买入校验仅看可用现金（在途回款到账前不可用）。
+- 确认到账：`POST /api/custom/fund-desk/trades/confirm {id}` 或 `{ids:[...]}`（`confirm_trades()`）——卖出回款加到 `profile.cash_amount` 并把 `status` 置 `confirmed`、写 `confirmed_at`；买入仅确认份额到账不改现金；写前备份 `_backup_before_confirm_*`。`GET /trades` 返回 `cash_amount`/`pending_cash`/`pending_count`。撤销（`revoke_trade`）同时回滚立即现金与已确认到账的卖出回款（若可用现金不足则拒绝）。
+- 前端「调仓操作台」：顶部显示可用现金与在途回款（N 笔待确认到账）；预览区卖出时显示回款净额、T+N 与预计到账日；交易记录日期列显示「预计 MM-DD 到账/确认」或「已到账/已确认 时间」（到预计日后变红提示），待确认行有「确认到账」按钮，记录区上方有在途汇总条和「全部确认到账」按钮；基金工作台汇总的「现金」卡副标题显示可用现金与在途。AI 事实包 `recent_trades` 同步带 `status/expected_date/confirmed_at`，基金提示词说明 pending=在途。
+- 单测（临时 DATA_DIR 副本）：卖出 1/3（费 2）→ 可用现金不变、在途 +329.15；在途款不可用于买入（被拒）；确认到账 → 可用现金 25803.2→26132.35、在途清零；买入 1000 费 1 → 可用现金立即 -1001、确认不重复扣；撤销已确认卖出 → 现金按回款扣回。真实数据未修改。

@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useQuery, type UseQueryResult } from '@tanstack/react-query'
 import {
-  Activity, ChevronRight, Compass, FlaskConical, HelpCircle, History, Power,
+  Activity, Compass, FlaskConical, HelpCircle, History, Power,
   RefreshCw, Ruler, Search, Settings2,
 } from 'lucide-react'
 import {
@@ -217,28 +217,9 @@ function BenchmarkCard({ q, onOpenStock }: {
     )
   }
 
-  // fuyao 未配置仅作用于盘前风向标本身，不阻断下方扩展槽位（如全市场竞价扫描）
+  // 本部署无 fuyao 数据源 → 盘前风向标长期无数据，直接隐藏该板块（下方全市场竞价扫描不受影响）
   if (d?.state === 'source_unavailable') {
-    return (
-      <div className="flex items-center gap-3 rounded-card border border-border bg-surface/60 px-4 py-3">
-        <span className="grid h-8 w-8 shrink-0 place-items-center rounded bg-cyan-500/10 text-cyan-500 ring-1 ring-cyan-500/20">
-          <Compass className="h-4 w-4" />
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className="text-xs font-medium text-foreground">盘前风向标未配置</div>
-          <p className="mt-0.5 text-[11px] leading-relaxed text-muted">
-            同花顺盘前风向标依赖 fuyao 数据源（不影响下方全市场竞价扫描）。
-          </p>
-        </div>
-        <Link
-          to="/settings?tab=data-sources"
-          className="inline-flex h-7 shrink-0 items-center gap-1 rounded border border-border bg-base px-2.5 text-[11px] text-secondary transition-colors hover:text-foreground"
-        >
-          配置数据源
-          <ChevronRight className="h-3 w-3" />
-        </Link>
-      </div>
-    )
+    return null
   }
 
   if (!d || d.state === 'no_data') {

@@ -201,7 +201,7 @@ function MonitorSection({ ctx }: { ctx: WidgetCtx }) {
 
 /** 外链渲染见 ExternalLinkWidget (registry ext-link 项) */
 
-export const WIDGET_DEFS: WidgetDef[] = [
+const ALL_WIDGET_DEFS: WidgetDef[] = [
   {
     id: 'indices', label: '指数行情', icon: Gauge, minW: 4, minH: 2, defW: 12, defH: 2,
     render: ctx => (
@@ -318,6 +318,10 @@ export const WIDGET_DEFS: WidgetDef[] = [
   },
 ]
 
+/** 本部署（免费档）取不到数据的卡片：概念热度/行业热度依赖 fuyao 板块行情，长期为空 → 直接清理，不再展示也不可再添加 */
+const UNAVAILABLE_WIDGET_TYPES = new Set<string>(['concept-rank', 'industry-rank'])
+export const WIDGET_DEFS: WidgetDef[] = ALL_WIDGET_DEFS.filter(d => !UNAVAILABLE_WIDGET_TYPES.has(d.id))
+
 const _DEF_INDEX = new Map(WIDGET_DEFS.map(d => [d.id, d]))
 
 export function widgetDef(id: WidgetType): WidgetDef | undefined {
@@ -343,11 +347,9 @@ export const DEFAULT_LAYOUT: DashboardItem[] = [
   { i: 'radar', t: 'radar', x: 3, y: 4, w: 3, h: 8 },
   { i: 'trend', t: 'trend', x: 6, y: 4, w: 3, h: 8 },
   { i: 'ladder', t: 'ladder', x: 9, y: 4, w: 3, h: 8 },
-  { i: 'concept-rank', t: 'concept-rank', x: 0, y: 12, w: 4, h: 9 },
-  { i: 'industry-rank', t: 'industry-rank', x: 4, y: 12, w: 4, h: 9 },
-  { i: 'monitor', t: 'monitor', x: 8, y: 12, w: 4, h: 22 },
-  { i: 'gainers', t: 'gainers', x: 0, y: 21, w: 2, h: 13 },
-  { i: 'losers', t: 'losers', x: 2, y: 21, w: 2, h: 13 },
-  { i: 'turnover', t: 'turnover', x: 4, y: 21, w: 2, h: 13 },
-  { i: 'activity', t: 'activity', x: 6, y: 21, w: 2, h: 13 },
+  { i: 'gainers', t: 'gainers', x: 0, y: 12, w: 3, h: 10 },
+  { i: 'losers', t: 'losers', x: 3, y: 12, w: 3, h: 10 },
+  { i: 'turnover', t: 'turnover', x: 6, y: 12, w: 3, h: 10 },
+  { i: 'activity', t: 'activity', x: 9, y: 12, w: 3, h: 10 },
+  { i: 'monitor', t: 'monitor', x: 0, y: 22, w: 4, h: 10 },
 ]

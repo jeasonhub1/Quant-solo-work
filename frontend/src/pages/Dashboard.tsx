@@ -55,7 +55,9 @@ export function Dashboard() {
   const { items: dashItems, setItems: setDashItems } = useDashboardLayout()
   // 布局编辑态: 入口与控制组(添加组件/恢复默认/完成)在头部「重载」右侧
   const [dashEditing, setDashEditing] = useState(false)
-  const placedTypes = useMemo(() => new Set(dashItems.map(it => it.t)), [dashItems])
+  // 清理已下线/无数据的旧组件（如历史保存布局里的概念热度/行业热度卡片），只渲染注册表里仍存在的组件
+  const visibleDashItems = useMemo(() => dashItems.filter(it => !!widgetDef(it.t)), [dashItems])
+  const placedTypes = useMemo(() => new Set(visibleDashItems.map(it => it.t)), [visibleDashItems])
   const resetDashLayout = useCallback(() => {
     setDashItems(cloneItems(DEFAULT_LAYOUT))
   }, [setDashItems])
@@ -64,11 +66,11 @@ export function Dashboard() {
     const def = widgetDef(t)
     if (!def) return
     // 内置组件单实例: 已存在则忽略
-    if (t !== 'ext-link' && dashItems.some(it => it.t === t)) return
-    const maxY = dashItems.reduce((m, it) => Math.max(m, it.y + it.h), 0)
+    if (t !== 'ext-link' && visibleDashItems.some(it => it.t === t)) return
+    const maxY = visibleDashItems.reduce((m, it) => Math.max(m, it.y + it.h), 0)
     const id = t === 'ext-link' ? `ext-link-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 5)}` : t
-    setDashItems([...dashItems, { i: id, t, x: 0, y: maxY, w: Math.min(def.defW, GRID_COLS), h: def.defH, p: props }])
-  }, [dashItems, setDashItems])
+    setDashItems([...visibleDashItems, { i: id, t, x: 0, y: maxY, w: Math.min(def.defW, GRID_COLS), h: def.defH, p: props }])
+  }, [visibleDashItems, setDashItems])
   // 首次使用(无数据 + 未完成引导)自动弹窗: 同一会话只弹一次
   const [showWelcomeModal, setShowWelcomeModal] = useState(false)
   // 统计暂不可用时持续重查, 同步/自动修复结束后恢复真实统计并停止轮询。
@@ -330,7 +332,7 @@ export function Dashboard() {
         </div>
       )}
 
-      <DashboardGrid ctx={widgetCtx} items={dashItems} onItemsChange={setDashItems} editing={dashEditing} />
+      <DashboardGrid ctx={widgetCtx} items={visibleDashItems} onItemsChange={setDashItems} editing={dashEditing} />
 
       <StockPreviewDialog
         symbol={previewStock?.symbol ?? null}

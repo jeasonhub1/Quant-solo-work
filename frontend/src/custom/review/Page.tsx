@@ -1312,19 +1312,9 @@ export function DragonTigerCard({ date, onOpenStock }: {
     )
   }
 
-  // fuyao 未配置: 显式降级提示 (不用死区块, 给配置入口)
+  // 本部署无 fuyao 数据源 → 龙虎榜长期无数据，直接隐藏该板块（不再展示降级占位）
   if (d?.state === 'source_unavailable') {
-    return (
-      <div className="flex items-center gap-3 rounded-card border border-dashed border-border bg-surface/50 px-4 py-3">
-        <span className="grid h-8 w-8 shrink-0 place-items-center rounded bg-elevated/60">
-          <Trophy className="h-4 w-4 text-muted/50" />
-        </span>
-        <span className="text-[11px] text-muted">龙虎榜需要 fuyao 数据源 (同花顺特色数据)</span>
-        <Link to="/settings?tab=data-sources" className="ml-auto inline-flex items-center gap-0.5 text-[10px] text-accent hover:underline">
-          前往配置 <ChevronRight className="h-3 w-3" />
-        </Link>
-      </div>
-    )
+    return null
   }
 
   // 拉取失败: 轻提示 + 重试 (不占复盘页视觉重量)

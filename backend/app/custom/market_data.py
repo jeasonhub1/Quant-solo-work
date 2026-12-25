@@ -160,6 +160,7 @@ def fetch_quotes(codes: list[str]) -> dict:
                 "low": to_float(f[34]),
                 "change": to_float(f[31]),
                 "pct": to_float(f[32]),
+                "volume": to_float(f[6]),
                 "amount_wan": to_float(f[37]),
                 "turnover": to_float(f[38]),
                 "time": f"{t[:4]}-{t[4:6]}-{t[6:8]}" if len(t) >= 8 else (t or None),

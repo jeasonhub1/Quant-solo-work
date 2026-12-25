@@ -143,3 +143,10 @@
 - 腾讯实时行情最小闭环：`GET /api/custom/quote/realtime?symbols=600519.SH,000001.SH,515180.SH`（`backend/app/custom/realtime_quote.py`），快照缓存到 `data/market_daily/realtime_cache.json`，`GET /api/custom/quote/cache` 查看。
 - 历史日 K 补齐：`backend/.venv/Scripts/python.exe scripts/backfill_history.py [--full] [--codes sh.600519]`（依赖 `baostock`），输出 `data/market_daily/history/{sh_600519}.csv`（2020-01-01 起，前复权，幂等）；Baostock 不支持科创 50 与北交所指数。
 - 免费源验证：`scripts/verify_free_sources.py`；结论见 `D:\个人理财工作台\数据源验证报告.md`（新浪行业/财务/龙虎榜可达，东财 push2 仍断连；概念/行业菜单维持隐藏）。
+
+## 场内外联动：实时日K + AI 技术建议（2026-12-25）
+
+- `GET /api/custom/fund-desk/kline?code=<etf>&days=365`：历史日K（东财→腾讯→新浪兜底，前复权）基础上合并腾讯 `qt.gtimg.cn` 实时行情。开盘后（open>0）今日行情并入/追加为最后一根「实时 bar」（`live: true`），返回 `realtime{price,prev_close,open,high,low,change,pct,volume,amount_wan,turnover,time,raw_time,is_today}`、`live_bar`、以及基于合并K线重算的 `tech`（均线/MACD/RSI14/量比/区间；内部至少取120根计算，输出按 days 截断）。集合竞价前 `open=0` 不生成假 bar，前端提示「未开盘 · 显示上一交易日K线」。
+- `POST /api/custom/fund-desk/kline/advice {code, fund_code, fund_name}`：异步任务（202 → `job_id`），`GET /api/custom/fund-desk/kline/advice/{job_id}` 轮询（status: running/ok/error）。内部把实时行情 + 技术指标 + 最近 25 根日K（含成交量/成交额）拼成事实清单，调用 dsh 内核 headless（`stock_desk._run_dsh_text`）输出固定结构：技术结论 / 趋势与均线 / 动能 / 量能 / 关键位与情景 / 风险与观察点 / 对场外基金的操作参考；完成后写入 `advices.json`（agent=技术分析 Agent，status=pending，可在「Agent 建议」里标记采纳/忽略）。红线：只用给定数据、不下单、不承诺收益、结尾注明仅供参考。
+- `market_data.fetch_quotes` 增加 `volume`（手）字段。`compute_tech` 的 `vol_ratio5` 为「当日量 / 前 5 日均量」。
+- 前端 `fund-desk/Page.tsx`：场内K线页签标题栏新增「✦ AI 技术建议」按钮；实时行情条显示现价/涨跌/今开/最高/最低/昨收/成交量/成交额/换手/拉取时间与状态；K线图最后一根实时 bar 标黄点「实时」，tooltip 增加成交量（万手）与成交额；技术 chips 使用含实时 bar 的 `tech`。

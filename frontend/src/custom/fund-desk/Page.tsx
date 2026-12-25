@@ -35,7 +35,12 @@ interface EtfMapItem {
 }
 interface KlinePoint {
   date: string; open: number; close: number; high: number; low: number
-  volume: number; amount?: number | null; pct?: number | null
+  volume: number; amount?: number | null; pct?: number | null; turnover?: number | null; live?: boolean
+}
+interface KlineRealtime {
+  price: number | null; prev_close: number | null; open: number | null; high: number | null; low: number | null
+  change: number | null; pct: number | null; volume?: number | null; amount_wan: number | null; turnover: number | null
+  time?: string | null; raw_time?: string | null; src?: string; is_today?: boolean
 }
 interface Profile {
   source?: string; as_of?: string; cash_amount?: number; cash_pct?: number | null
@@ -180,11 +185,13 @@ function KlineChart({ points, days }: { points: KlinePoint[]; days: number }) {
           const d = data[i]
           const col = d.close >= d.open ? UP : DOWN
           const amt = d.amount == null ? '—' : `${(d.amount / 1e8).toFixed(2)}亿`
+          const vol = d.volume == null ? '—' : `${(d.volume / 10000).toFixed(2)}万手`
           const lines = [
-            `<b>${d.date}</b>`,
+            `<b>${d.date}${d.live ? ' <span style="color:#f59e0b">● 实时</span>' : ''}</b>`,
             `开 ${d.open.toFixed(3)}　收 <span style="color:${col}">${d.close.toFixed(3)}</span>`,
             `高 ${d.high.toFixed(3)}　低 ${d.low.toFixed(3)}`,
-            `涨跌 <span style="color:${col}">${d.pct == null ? '—' : `${d.pct > 0 ? '+' : ''}${d.pct.toFixed(2)}%`}</span>　成交 ${amt}`,
+            `涨跌 <span style="color:${col}">${d.pct == null ? '—' : `${d.pct > 0 ? '+' : ''}${d.pct.toFixed(2)}%`}</span>`,
+            `成交量 ${vol}　成交额 ${amt}`,
           ]
           for (const s of arr.filter((p: any) => p.seriesType === 'line')) lines.push(`${s.marker} ${s.seriesName} ${s.value == null ? '—' : Number(s.value).toFixed(4)}`)
           return lines.join('<br/>')
@@ -207,6 +214,11 @@ function KlineChart({ points, days }: { points: KlinePoint[]; days: number }) {
         {
           name: 'K线', type: 'candlestick', data: data.map(d => [d.open, d.close, d.low, d.high]),
           itemStyle: { color: UP, color0: DOWN, borderColor: UP, borderColor0: DOWN },
+          markPoint: data.length && data[data.length - 1].live ? {
+            symbol: 'circle', symbolSize: 6, itemStyle: { color: '#f59e0b' },
+            data: [{ coord: [dates.length - 1, data[data.length - 1].high], value: '实时' }],
+            label: { show: true, position: 'top', color: '#f59e0b', fontSize: 10, formatter: '实时' },
+          } : undefined,
         },
         { name: 'MA5', type: 'line', data: ma(5), smooth: true, showSymbol: false, lineStyle: { width: 1.2, color: '#f59e0b' } },
         { name: 'MA10', type: 'line', data: ma(10), smooth: true, showSymbol: false, lineStyle: { width: 1.2, color: '#3b82f6' } },
@@ -286,6 +298,13 @@ export function FundDesk() {
   const [kline, setKline] = useState<{ code: string; name: string; klines: KlinePoint[] } | null>(null)
   const [klineLoading, setKlineLoading] = useState(false)
   const [klineErr, setKlineErr] = useState('')
+  const [klineRt, setKlineRt] = useState<KlineRealtime | null>(null)
+  const [klineLive, setKlineLive] = useState(false)
+  const [klineTech, setKlineTech] = useState<Record<string, any> | null>(null)
+  const [klineAt, setKlineAt] = useState('')
+  const [aiAdv, setAiAdv] = useState<{ status: 'running' | 'ok' | 'error'; content?: string; error?: string; title?: string } | null>(null)
+  const [aiAdvAt, setAiAdvAt] = useState('')
+  const aiPollRef = useRef(0)
   const [techMap, setTechMap] = useState<Record<string, any>>({})
   const [mapInput, setMapInput] = useState('')
   const [strategyText, setStrategyText] = useState('')
@@ -395,13 +414,38 @@ export function FundDesk() {
   }, [])
 
   const fetchKline = useCallback(async (etfCode: string) => {
-    if (!etfCode) { setKline(null); setKlineErr(''); return }
+    if (!etfCode) { setKline(null); setKlineErr(''); setKlineRt(null); setKlineLive(false); setKlineTech(null); return }
     setKlineLoading(true); setKlineErr('')
     try {
-      const j = await req<{ code: string; name: string; klines: KlinePoint[] }>(`/kline?code=${etfCode}&days=365`)
+      const j = await req<{ code: string; name: string; klines: KlinePoint[]; realtime?: KlineRealtime | null; live_bar?: boolean; tech?: Record<string, any> | null }>(`/kline?code=${etfCode}&days=365`)
       setKline(j)
-    } catch (e: any) { setKline(null); setKlineErr(e?.message || 'K线加载失败') } finally { setKlineLoading(false) }
+      setKlineRt(j.realtime || null)
+      setKlineLive(!!j.live_bar)
+      setKlineTech(j.tech ? { ...j.tech, _code: etfCode } : null)
+      setKlineAt(new Date().toLocaleTimeString('zh-CN', { hour12: false }))
+      setAiAdv(null); setAiAdvAt('')
+    } catch (e: any) { setKline(null); setKlineErr(e?.message || 'K线加载失败'); setKlineRt(null); setKlineLive(false); setKlineTech(null) } finally { setKlineLoading(false) }
   }, [])
+
+  const runAiAdvice = useCallback(async () => {
+    const cur = funds.find(f => f.code === activeCode) || null
+    const mp = cur ? etfMap[cur.code] : undefined
+    if (!cur || !mp?.etf_code) return
+    const pollId = ++aiPollRef.current
+    setAiAdv({ status: 'running' })
+    try {
+      const j = await req<{ ok: boolean; job_id: string }>('/kline/advice', { method: 'POST', body: JSON.stringify({ code: mp.etf_code, fund_code: cur.code, fund_name: cur.name }) })
+      for (let i = 0; i < 120; i++) {
+        await new Promise(r => setTimeout(r, 2000))
+        if (aiPollRef.current !== pollId) return
+        const st = await req<{ status: string; content?: string; error?: string; title?: string }>(`/kline/advice/${j.job_id}`)
+        if (aiPollRef.current !== pollId) return
+        if (st.status === 'ok') { setAiAdv({ status: 'ok', content: st.content, title: st.title }); setAiAdvAt(new Date().toLocaleTimeString('zh-CN', { hour12: false })); return }
+        if (st.status === 'error') { setAiAdv({ status: 'error', error: st.error || 'AI 分析失败' }); return }
+      }
+      setAiAdv({ status: 'error', error: '分析超时（超过 4 分钟），请稍后重试' })
+    } catch (e: any) { setAiAdv({ status: 'error', error: e?.message || 'AI 分析请求失败' }) }
+  }, [funds, activeCode, etfMap])
 
   const loadStrategy = useCallback(async () => {
     try {
@@ -811,7 +855,7 @@ export function FundDesk() {
               <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <div className="text-sm font-semibold">{activeFund ? `${activeFund.name} · ${chartTab === 'kline' ? '对应场内 ETF 日K线' : '单位净值走势'}` : '基金走势'}</div>
-                  <div className="text-[11px] text-muted">{activeFund ? (chartTab === 'kline' ? '前复权日K · MA5/10/20 · 成交量（场内参考，非场外净值）' : histMeta) : '点击上表任意一行查看'}</div>
+                  <div className="text-[11px] text-muted">{activeFund ? (chartTab === 'kline' ? '前复权日K · MA5/10/20 · 成交量 · 盘中含今日实时K线（场内参考，非场外净值）' : histMeta) : '点击上表任意一行查看'}</div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <div className="inline-flex overflow-hidden rounded-btn border border-border">
@@ -819,6 +863,14 @@ export function FundDesk() {
                       <button key={t.k} onClick={() => setChartTab(t.k)} className={cn('px-2.5 py-1 text-[11px]', chartTab === t.k ? 'bg-accent text-white' : 'text-secondary hover:bg-elevated')}>{t.l}</button>
                     ))}
                   </div>
+                  {chartTab === 'kline' && (
+                    <button
+                      onClick={() => void runAiAdvice()}
+                      disabled={aiAdv?.status === 'running'}
+                      className="inline-flex items-center gap-1 rounded-btn border border-amber-500/50 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-400 hover:bg-amber-500/20 disabled:opacity-60"
+                      title="根据当前实时行情 + 日K量价 + 技术指标，由 dsh 内核从股票技术层面给建议（仅供参考）"
+                    >{aiAdv?.status === 'running' ? 'AI 分析中…' : '✦ AI 技术建议'}</button>
+                  )}
                   <div className="inline-flex overflow-hidden rounded-btn border border-border">
                     {[{ n: 30, l: '近1月' }, { n: 90, l: '近3月' }, { n: 180, l: '近半年' }, { n: 365, l: '近1年' }].map(r => (
                       <button key={r.n} onClick={() => setRange(r.n)} className={cn('px-2.5 py-1 text-[11px]', range === r.n ? 'bg-accent text-white' : 'text-secondary hover:bg-elevated')}>{r.l}</button>
@@ -846,8 +898,9 @@ export function FundDesk() {
                         </span>
                       </div>
                       {(() => {
-                        const tc = techMap[activeFund.code]
-                        if (!tc?.etf_code || tc.last == null) return null
+                        const baseTc = techMap[activeFund.code]
+                        const tc = (klineTech && klineTech._code === baseTc?.etf_code) ? klineTech : baseTc
+                        if (!tc || tc.last == null) return null
                         const mac = tc.macd || {}
                         const chips: [string, string, string][] = [
                           ['均线', tc.ma_align || '—', tc.ma_align === '多头排列' ? 'bg-rose-500/15 text-rose-400' : tc.ma_align === '空头排列' ? 'bg-emerald-500/15 text-emerald-500' : 'bg-elevated text-muted'],
@@ -859,18 +912,54 @@ export function FundDesk() {
                           ['支撑/压力', `${tc.low20 ?? '—'} / ${tc.high20 ?? '—'}`, 'bg-elevated text-secondary'],
                         ]
                         return (
-                          <div className="mb-2 flex flex-wrap gap-1" title="由「技术分析」专家用于 dsh 研判（东财日K前复权计算）">
+                          <div className="mb-2 flex flex-wrap gap-1" title="日K前复权，盘中含今日实时bar；点击「AI 技术建议」时一并发送给 dsh">
                             {chips.map(c => <span key={c[0]} className={cn('rounded px-1.5 py-0.5 font-mono text-[10.5px]', c[2])}>{c[0]} {c[1]}</span>)}
                           </div>
                         )
                       })()}
+                      {klineRt && (
+                        <div className="mb-2 flex flex-wrap items-center gap-x-4 gap-y-1 rounded-btn border border-border bg-base/40 px-2.5 py-1.5 text-[11px]">
+                          <span className="inline-flex items-center gap-1 font-semibold text-foreground">
+                            <span className={cn('inline-block h-1.5 w-1.5 rounded-full', klineLive ? 'animate-pulse bg-amber-400' : 'bg-muted')} />
+                            实时 {fmt(klineRt.price, 3)}
+                            <span className={upDown(klineRt.pct)}>{sign(klineRt.pct)}%</span>
+                            <span className={upDown(klineRt.pct)}>{sign(klineRt.change, 3)}</span>
+                          </span>
+                          <span className="text-muted">今开 <b className="font-mono text-secondary">{fmt(klineRt.open || null, 3)}</b></span>
+                          <span className="text-muted">最高 <b className="font-mono text-rose-400">{fmt(klineRt.high || null, 3)}</b></span>
+                          <span className="text-muted">最低 <b className="font-mono text-emerald-500">{fmt(klineRt.low || null, 3)}</b></span>
+                          <span className="text-muted">昨收 <b className="font-mono text-secondary">{fmt(klineRt.prev_close, 3)}</b></span>
+                          <span className="text-muted">成交量 <b className="font-mono text-secondary">{klineRt.volume ? `${fmt(klineRt.volume / 10000, 2)}万手` : '—'}</b></span>
+                          <span className="text-muted">成交额 <b className="font-mono text-secondary">{klineRt.amount_wan ? `${fmt(klineRt.amount_wan / 10000, 2)}亿` : '—'}</b></span>
+                          <span className="text-muted">换手 <b className="font-mono text-secondary">{klineRt.turnover ? `${fmt(klineRt.turnover, 2)}%` : '—'}</b></span>
+                          <span className="ml-auto text-[10px] text-muted">
+                            {klineLive ? '盘中 · 最后一根为今日实时K线' : (klineRt.is_today ? '未开盘 · 显示上一交易日K线' : `非交易日 · 最新行情 ${klineRt.time || ''}`)}
+                            {klineAt ? ` · 拉取 ${klineAt}` : ''}
+                          </span>
+                          <button onClick={() => mp?.etf_code && void fetchKline(mp.etf_code)} className="rounded border border-border px-1.5 py-0.5 text-[10.5px] text-muted hover:border-accent/40 hover:text-accent">刷新</button>
+                        </div>
+                      )}
+                      {aiAdv && (
+                        <div className={cn('mb-2 rounded-btn border p-3', aiAdv.status === 'error' ? 'border-bear/40 bg-bear/5' : 'border-amber-500/40 bg-amber-500/5')}>
+                          <div className="mb-1 flex items-center justify-between gap-2 text-xs">
+                            <b className="text-amber-400">✦ AI 技术建议 · {kline?.name || ''} {kline?.code || ''}{activeFund ? ` · 参考 ${activeFund.name}` : ''}</b>
+                            <span className="flex items-center gap-2 text-[10.5px] text-muted">
+                              {aiAdv.status === 'ok' && <span>生成于 {aiAdvAt} · 已存入「Agent 建议」待处理</span>}
+                              <button onClick={() => setAiAdv(null)} className="hover:text-accent">收起</button>
+                            </span>
+                          </div>
+                          {aiAdv.status === 'running' && <div className="py-2 text-xs text-muted">dsh 内核正在读取实时行情、日K量价与技术指标并生成技术面分析（通常 30–90 秒）…</div>}
+                          {aiAdv.status === 'error' && <div className="text-xs text-bear">{aiAdv.error}</div>}
+                          {aiAdv.status === 'ok' && <MdLite text={aiAdv.content || ''} />}
+                        </div>
+                      )}
                       {klineLoading && <div className="py-14 text-center text-xs text-muted">K 线加载中…</div>}
                       {!klineLoading && klineErr && <div className="py-14 text-center text-xs text-bear">{klineErr}</div>}
                       {!klineLoading && !klineErr && kline && kline.klines?.length > 0 && (
                         <>
                           <div className="mb-1 flex items-center gap-3 text-[11px] text-muted">
                             <span>{kline.name}（{kline.code}）</span>
-                            <span className="font-mono">最新 {kline.klines[kline.klines.length - 1].date} 收 {fmt(kline.klines[kline.klines.length - 1].close, 3)}</span>
+                            <span className="font-mono">最新 {kline.klines[kline.klines.length - 1].date}{kline.klines[kline.klines.length - 1].live ? '（实时）' : ''} 收 {fmt(kline.klines[kline.klines.length - 1].close, 3)}</span>
                             <span className={upDown(kline.klines[kline.klines.length - 1].pct)}>{sign(kline.klines[kline.klines.length - 1].pct)}%</span>
                             <span>显示近 {Math.min(range, kline.klines.length)} 个交易日 / 共 {kline.klines.length} 天</span>
                           </div>

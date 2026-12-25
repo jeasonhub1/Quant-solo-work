@@ -16,6 +16,7 @@ import json
 import os
 import re
 import threading
+import uuid
 import time
 import urllib.parse
 import urllib.request
@@ -921,6 +922,125 @@ def export_daily() -> dict:
     }
 
 
+def fetch_kline_live(code: str, days: int = 120, fqt: int = 1) -> dict:
+    """日K + 当日实时行情合并（盘中最后一根为实时 bar），并返回实时行情与基于合并K线的技术指标。"""
+    fetch_days = days if days >= 120 else 120  # 至少取120根，保证 MA60/RSI/MACD 等指标可算
+    data = fetch_kline(code, fetch_days, fqt)
+    klines = list(data.get("klines") or [])
+    sym = _exchange_symbol(code)
+    realtime = None
+    live_applied = False
+    if sym:
+        try:
+            q = fetch_quotes([sym]).get(sym)
+        except Exception:  # noqa: BLE001
+            q = None
+        if q and q.get("price"):
+            today = _today()
+            qdate = str(q.get("time") or "")[:10]
+            realtime = {
+                "price": q.get("price"), "prev_close": q.get("prev_close"), "open": q.get("open"), "high": q.get("high"), "low": q.get("low"),
+                "change": q.get("change"), "pct": q.get("pct"), "volume": q.get("volume"), "amount_wan": q.get("amount_wan"), "turnover": q.get("turnover"),
+                "time": q.get("time"), "raw_time": q.get("raw_time"), "src": q.get("src") or "tencent", "is_today": qdate == today,
+            }
+            # 开盘后（有开盘价）才把今日实时行情并入日K；集合竞价前 open=0 不生成假 bar
+            if qdate == today and (q.get("open") or 0) > 0 and q.get("price"):
+                bar = {
+                    "date": today, "open": q.get("open"), "high": max(q.get("high") or q["price"], q["price"]),
+                    "low": min(q.get("low") or q["price"], q["price"]), "close": q["price"],
+                    "volume": q.get("volume") if q.get("volume") else (klines[-1].get("volume") if klines else 0),
+                    "amount": round((q.get("amount_wan") or 0) * 10000, 2) if q.get("amount_wan") else (klines[-1].get("amount") if klines else None),
+                    "turnover": q.get("turnover"), "live": True,
+                }
+                pc = q.get("prev_close")
+                if pc:
+                    bar["pct"] = round((q["price"] / pc - 1) * 100, 2)
+                    bar["change"] = round(q["price"] - pc, 4)
+                if klines and str(klines[-1].get("date")) == today:
+                    klines[-1] = {**klines[-1], **{k: v for k, v in bar.items() if v is not None}, "live": True}
+                else:
+                    klines.append(bar)
+                live_applied = True
+    tech = compute_tech(klines) if klines else None
+    data["klines"] = klines[-days:] if days > 0 else klines
+    data["realtime"] = realtime
+    data["live_bar"] = live_applied
+    data["tech"] = tech
+    return data
+
+
+_ADV_JOBS: dict[str, dict] = {}
+_ADV_LOCK = threading.Lock()
+
+
+def _kline_prompt(fund_code: str, fund_name: str, etf_data: dict) -> str:
+    rt = etf_data.get("realtime") or {}
+    t = etf_data.get("tech") or {}
+    ks = etf_data.get("klines") or []
+    mac = t.get("macd") or {}
+    recent = ks[-25:]
+    rows = "\n".join(
+        f"{x['date']} 开{x['open']} 高{x['high']} 低{x['low']} 收{x['close']} 涨跌{x.get('pct')}% 量{x.get('volume')} 额{x.get('amount')}"
+        + (" [实时]" if x.get("live") else "")
+        for x in recent
+    )
+    return (
+        f"你是个人基金工作台的场内参考 ETF 技术分析专家。今天 {_today()}。\n"
+        f"分析对象：{etf_data.get('name')}（{etf_data.get('code')}），作为场外基金 {fund_name}（{fund_code}）的场内参考（场外净值不等于场内价格，结论只作参考）。\n\n"
+        "【实时行情（腾讯）】\n"
+        f"现价 {rt.get('price')}，涨跌 {rt.get('pct')}%（{rt.get('change')}），今开 {rt.get('open')}，最高 {rt.get('high')}，最低 {rt.get('low')}，昨收 {rt.get('prev_close')}，"
+        f"成交量 {rt.get('volume')} 手，成交额 {rt.get('amount_wan')} 万元，换手率 {rt.get('turnover')}%，行情时间 {rt.get('time')} {rt.get('raw_time') or ''}，"
+        f"{'已并入今日实时K线' if etf_data.get('live_bar') else '今日尚未开盘/无实时bar，使用最近交易日收盘K线'}。\n\n"
+        "【日K技术指标（前复权，含实时bar）】\n"
+        f"K线日期 {t.get('as_of')}，共 {t.get('bars')} 根；收 {t.get('last')}（{t.get('pct')}%）；MA5 {t.get('ma5')} MA10 {t.get('ma10')} MA20 {t.get('ma20')} MA60 {t.get('ma60')} → {t.get('ma_align')}；"
+        f"vsMA20 {t.get('vs_ma20_pct')}% vsMA60 {t.get('vs_ma60_pct')}%；MACD DIF {mac.get('dif')} DEA {mac.get('dea')} 柱 {mac.get('hist')}（前值 {mac.get('hist_prev')}）；"
+        f"RSI14 {t.get('rsi14')}；量比(当日/前5日均量) {t.get('vol_ratio5')}；近5/20/60日 {t.get('ret5')}%/{t.get('ret20')}%/{t.get('ret60')}%；"
+        f"20日区间位置 {t.get('pos20_pct')}%（低 {t.get('low20')} 高 {t.get('high20')}）；60日低/高 {t.get('low60')}/{t.get('high60')}。\n\n"
+        "【最近日K（含成交量/成交额）】\n"
+        f"{rows}\n\n"
+        "请只依据以上数据，用中文 Markdown 输出，固定结构：\n"
+        "## 技术结论\n（一句话：偏强 / 中性 / 偏弱 三选一 + 核心依据；不承诺收益、不预测确定性涨跌）\n"
+        "## 趋势与均线\n（均线排列、现价相对MA20/MA60、短期趋势）\n"
+        "## 动能（MACD / RSI）\n## 量能\n（量比、今日成交量相对近期放量/缩量、量价配合）\n"
+        "## 关键位与情景\n（支撑：20日低点/MA20；压力：20日高点；写「若放量站上X…」「若跌破Y…」）\n"
+        "## 风险与观察点\n（2-3 条）\n"
+        "## 对场外基金的操作参考\n（只给观察/加仓/减仓的参考条件，不给具体金额指令；注明场内参考非场外净值）\n\n"
+        "硬性红线：只用给定数字，缺失写「数据缺失」；不下单、不承诺收益；结尾单独一行写：以上仅供参考，不构成投资建议。"
+    )
+
+
+def _bg_kline_advice(job_id: str, fund_code: str, fund_name: str, etf_data: dict) -> None:
+    job = _ADV_JOBS[job_id]
+    try:
+        from app.custom import stock_desk as SD
+
+        res = SD._run_dsh_text(_kline_prompt(fund_code, fund_name, etf_data), timeout=240)
+        if res.get("status") != "ok":
+            with _ADV_LOCK:
+                job.update({"status": "error", "error": res.get("error") or res.get("status") or "dsh 失败", "finished_at": _now_str()})
+            return
+        final = (res.get("final") or "").strip()
+        title = "场内ETF技术分析"
+        lines = [ln.strip() for ln in final.splitlines() if ln.strip()]
+        for i, ln in enumerate(lines):
+            if ln.startswith("## 技术结论") and i + 1 < len(lines):
+                title = lines[i + 1].replace("**", "")[:80]
+                break
+        with LOCK:
+            items = _read("advices.json", [])
+            new_id = max([a.get("id", 0) for a in items], default=0) + 1
+            items.append({
+                "id": new_id, "date": _today(), "agent": "技术分析 Agent", "role": "技术分析", "title": title, "content": final,
+                "target_fund": f"{fund_name}({fund_code})→{etf_data.get('name')}({etf_data.get('code')})", "status": "pending", "created_at": _now_str(),
+            })
+            _write("advices.json", items)
+        with _ADV_LOCK:
+            job.update({"status": "ok", "content": final, "title": title, "advice_id": new_id, "duration_s": res.get("duration_s"), "finished_at": _now_str()})
+    except Exception as e:  # noqa: BLE001
+        with _ADV_LOCK:
+            job.update({"status": "error", "error": f"{type(e).__name__}: {str(e)[:200]}", "finished_at": _now_str()})
+
+
 # --------------------------------------------------------------------------- extension
 def setup(registrar: BackendExtensionRegistrar) -> None:
     router = APIRouter(prefix="/api/custom/fund-desk", tags=["custom-fund-desk"])
@@ -1180,12 +1300,48 @@ def setup(registrar: BackendExtensionRegistrar) -> None:
     @router.get("/kline")
     def kline(code: str = Query(""), days: int = Query(120), fqt: int = Query(1)) -> JSONResponse:
         try:
-            data = fetch_kline(code, days, fqt)
+            data = fetch_kline_live(code, days, fqt)
         except Exception as e:
             return JSONResponse({"ok": False, "error": f"K线获取失败: {e}"}, status_code=502)
         if not data["klines"]:
             return JSONResponse({"ok": False, "error": "没有取到K线（代码可能不是场内 ETF/LOF）"}, status_code=404)
         return JSONResponse({"ok": True, **data})
+
+    @router.post("/kline/advice")
+    async def kline_advice(request: Request) -> JSONResponse:
+        body = await request.json()
+        etf_code = str(body.get("code") or "").strip()
+        fund_code = str(body.get("fund_code") or "").strip()
+        if not re.fullmatch(r"\d{6}", etf_code):
+            return JSONResponse({"ok": False, "error": "场内 ETF 代码必须是 6 位数字"}, status_code=400)
+        fund_name = str(body.get("fund_name") or "").strip()
+        if fund_code:
+            cur = next((f for f in _funds() if f["code"] == fund_code), None)
+            if cur and not fund_name:
+                fund_name = cur.get("name") or fund_code
+        try:
+            etf_data = fetch_kline_live(etf_code, 120, 1)
+        except Exception as e:
+            return JSONResponse({"ok": False, "error": f"K线获取失败: {e}"}, status_code=502)
+        if not etf_data.get("klines"):
+            return JSONResponse({"ok": False, "error": "没有取到该 ETF 的 K 线"}, status_code=404)
+        job_id = uuid.uuid4().hex[:12]
+        with _ADV_LOCK:
+            _ADV_JOBS[job_id] = {"job_id": job_id, "status": "running", "created_at": _now_str(), "code": etf_code, "fund_code": fund_code, "stage": "dsh 技术分析中…"}
+            for k in list(_ADV_JOBS.keys())[:-20]:
+                if _ADV_JOBS[k].get("status") != "running":
+                    _ADV_JOBS.pop(k, None)
+        threading.Thread(target=_bg_kline_advice, args=(job_id, fund_code or "-", fund_name or "自选基金", etf_data), daemon=True, name=f"kline-advice-{job_id}").start()
+        return JSONResponse({"ok": True, "job_id": job_id, "status": "running"}, status_code=202)
+
+    @router.get("/kline/advice/{job_id}")
+    def kline_advice_status(job_id: str) -> JSONResponse:
+        with _ADV_LOCK:
+            job = dict(_ADV_JOBS.get(job_id) or {})
+        if not job:
+            return JSONResponse({"ok": False, "error": "任务不存在或已过期"}, status_code=404)
+        job["ok"] = True
+        return JSONResponse(job)
 
     registrar.include_router(router)
 

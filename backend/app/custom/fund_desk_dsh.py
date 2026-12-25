@@ -68,19 +68,80 @@ def _dsh_bin() -> Path:
     return candidates[0]
 
 
-def _node_exe() -> str:
-    """优先使用 PATH 中实测可用的 node（v22.23+）；Program Files 里的旧版 v22.17 跑 dsh 会静默退出。"""
-    env = os.environ.get("DSH_NODE", "").strip()
-    if env and Path(env).exists():
-        return env
+_NODE_MIN_VERSION = (22, 23, 0)
+_NODE_CACHE: dict[str, Any] = {}
+
+
+def _node_version(exe: str) -> tuple[int, int, int] | None:
+    """返回 node 可执行文件的版本号；不可执行时返回 None。"""
+    try:
+        out = subprocess.run([exe, "-v"], capture_output=True, timeout=6, text=True)
+        m = re.search(r"v?(\d+)\.(\d+)\.(\d+)", (out.stdout or "").strip())
+        if m and out.returncode == 0:
+            return int(m.group(1)), int(m.group(2)), int(m.group(3))
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _node_candidates() -> list[str]:
     import shutil
 
-    found = shutil.which("node")
-    if found:
-        return found
+    cands: list[str] = []
+    seen: set[str] = set()
+
+    def add(p: str | None) -> None:
+        if p and p not in seen and Path(p).exists():
+            seen.add(p)
+            cands.append(p)
+
+    # 1) 显式配置
+    add(os.environ.get("DSH_NODE", "").strip())
+    # 2) PATH 中的 node
+    add(shutil.which("node"))
+    # 3) 常用安装目录
     for c in (r"C:\Program Files\nodejs\node.exe", r"C:\Program Files (x86)\nodejs\node.exe"):
-        if Path(c).exists():
-            return c
+        add(c)
+    # 4) 项目自带固定 node（由 setup 复制，版本 v22.23+，避免依赖 PATH / 沙箱目录）
+    add(str(_WORK_PARENT / "node-runtime" / "node.exe"))
+    # 5) 沙箱/运行时自带的较新 node（v22.23+），按路径排序保证结果稳定
+    roots = [
+        Path(os.environ.get("LOCALAPPDATA", "")) / "Doubao" / "User Data" / "sandbox_runtime" / "bases",
+        Path.home() / "AppData" / "Local" / "Doubao" / "User Data" / "sandbox_runtime" / "bases",
+    ]
+    found: list[str] = []
+    for root in roots:
+        try:
+            if root.exists():
+                for exe in root.glob("*/node/node.exe"):
+                    found.append(str(exe))
+        except Exception:  # noqa: BLE001
+            pass
+    for p in sorted(set(found)):
+        add(p)
+    return cands
+
+
+def _node_exe() -> str:
+    """返回可用的 node（需 v22.23+）：旧版 v22.17 跑 dsh 会静默退出、无 stderr。
+
+    注意：后端由桌面 exe（explorer 环境）启动时，PATH 里的 node 可能指向
+    Program Files 的旧版本，因此必须逐个候选实测版本号，不能只看 PATH。
+    """
+    cached = _NODE_CACHE.get("node")
+    if cached and Path(cached).exists() and (_node_version(cached) or (0, 0, 0)) >= _NODE_MIN_VERSION:
+        return cached
+    fallback = ""
+    for exe in _node_candidates():
+        ver = _node_version(exe)
+        if ver is None:
+            continue
+        if ver >= _NODE_MIN_VERSION:
+            _NODE_CACHE["node"] = exe
+            return exe
+        fallback = fallback or exe
+    if fallback:
+        return fallback
     return "node"
 
 

@@ -423,6 +423,9 @@ def _stream_dsh(mode: str, question: str, conv_id: str, cookie: str, context: di
                 state["err"] = f"dsh 运行超过 {_RUN_TIMEOUT_S} 秒已终止"
             elif rc not in (0, None) and not state["emitted"] and not state["err"]:
                 state["err"] = (b"".join(stderr_chunks).decode("utf-8", errors="replace")).strip()[-400:] or f"dsh exit code {rc}"
+            elif not state["emitted"] and not state["err"]:
+                err_txt = (b"".join(stderr_chunks).decode("utf-8", errors="replace")).strip()[-300:]
+                state["err"] = err_txt or f"dsh 无输出（exit {rc}，node {FD._node_exe()}）；若 node 版本低于 v22.23 会静默退出"
         except Exception as e:  # noqa: BLE001
             if proc is not None and proc.poll() is None:
                 try:

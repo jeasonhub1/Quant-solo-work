@@ -255,3 +255,10 @@
 - 确认到账：`POST /api/custom/fund-desk/trades/confirm {id}` 或 `{ids:[...]}`（`confirm_trades()`）——卖出回款加到 `profile.cash_amount` 并把 `status` 置 `confirmed`、写 `confirmed_at`；买入仅确认份额到账不改现金；写前备份 `_backup_before_confirm_*`。`GET /trades` 返回 `cash_amount`/`pending_cash`/`pending_count`。撤销（`revoke_trade`）同时回滚立即现金与已确认到账的卖出回款（若可用现金不足则拒绝）。
 - 前端「调仓操作台」：顶部显示可用现金与在途回款（N 笔待确认到账）；预览区卖出时显示回款净额、T+N 与预计到账日；交易记录日期列显示「预计 MM-DD 到账/确认」或「已到账/已确认 时间」（到预计日后变红提示），待确认行有「确认到账」按钮，记录区上方有在途汇总条和「全部确认到账」按钮；基金工作台汇总的「现金」卡副标题显示可用现金与在途。AI 事实包 `recent_trades` 同步带 `status/expected_date/confirmed_at`，基金提示词说明 pending=在途。
 - 单测（临时 DATA_DIR 副本）：卖出 1/3（费 2）→ 可用现金不变、在途 +329.15；在途款不可用于买入（被拒）；确认到账 → 可用现金 25803.2→26132.35、在途清零；买入 1000 费 1 → 可用现金立即 -1001、确认不重复扣；撤销已确认卖出 → 现金按回款扣回。真实数据未修改。
+
+## 股票模式 AI 助手「dsh 未返回内容」修复（2026-12-25）
+
+- 根因：后端由桌面 `个人理财工作台.exe`（Explorer 环境）启动时，PATH 里的 `node` 指向 `C:\Program Files\nodejs\node.exe`（v22.17.1），旧版 node 跑 dsh 会**静默退出**（rc=0、无 stdout/stderr、耗时约 0.2s），于是 `_stream_dsh` 拿不到任何事件，报「dsh 未返回内容」。从开发 shell 启动时 PATH 优先命中沙箱内 v22.23.2，所以此前复现不出来。
+- 修复：`fund_desk_dsh._node_exe()` 改为逐个候选实测 `node -v`，只有 ≥ v22.23 才选用；候选顺序 `DSH_NODE` → PATH → Program Files → `D:\个人理财工作台\node-runtime\node.exe`（已复制 v22.23.2 作为固定兜底）→ 沙箱自带 node。并缓存结果。
+- 诊断增强：`dsh_chat._stream_dsh` 在 dsh 无输出且 rc=0 时，把 node 路径与退出码写进错误信息，便于后续定位。
+- 验证：模拟 Explorer 的 PATH 下选中 `node-runtime\node.exe (22,23,2)`；重启后 HTTP 实测股票模式 21.9s 正常流式输出、基金模式 17.2s 正常。

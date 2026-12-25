@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { PageHeader } from '@/components/PageHeader'
 import { cn } from '@/lib/cn'
 import { KlineChart, IntradayChart, type KlinePoint, type KlineRealtime, type IntradayData } from '../shared/kline-charts'
@@ -116,6 +116,9 @@ export function StockDesk() {
   const [intrDay, setIntrDay] = useState(0)
   const [intrMode, setIntrMode] = useState<'line' | 'm5'>('line')
   const [intrAt, setIntrAt] = useState('')
+  const [aiAdv, setAiAdv] = useState<{ status: 'running' | 'ok' | 'error'; content?: string; error?: string } | null>(null)
+  const [aiAdvAt, setAiAdvAt] = useState('')
+  const aiPollRef = useRef(0)
 
   const toast = useCallback((msg: string) => {
     setNotice(msg)
@@ -182,12 +185,33 @@ export function StockDesk() {
     if (!stocks.length && chartCode) setChartCode('')
   }, [stocks, chartCode])
 
+  useEffect(() => { setAiAdv(null); setAiAdvAt('') }, [chartCode])
+
   useEffect(() => {
     if (!chartCode) return
     setIntrDay(0)
     if (kTab === 'day') void fetchStockKline(chartCode)
     else void fetchStockIntraday(chartCode)
   }, [chartCode, kTab, fetchStockKline, fetchStockIntraday])
+
+  const runStockAiAdvice = useCallback(async () => {
+    if (!chartCode) return
+    const cur = stocks.find(x => x.code === chartCode)
+    const pollId = ++aiPollRef.current
+    setAiAdv({ status: 'running' })
+    try {
+      const j = await req<{ ok: boolean; job_id: string }>('/kline/advice', { method: 'POST', body: JSON.stringify({ code: chartCode, name: cur?.name || '', note: cur?.note || '' }) })
+      for (let i = 0; i < 120; i++) {
+        await new Promise(r => window.setTimeout(r, 2000))
+        if (aiPollRef.current !== pollId) return
+        const st = await req<{ status: string; content?: string; error?: string }>(`/kline/advice/${j.job_id}`)
+        if (aiPollRef.current !== pollId) return
+        if (st.status === 'ok') { setAiAdv({ status: 'ok', content: st.content }); setAiAdvAt(new Date().toLocaleTimeString('zh-CN', { hour12: false })); void loadAnalyses(); return }
+        if (st.status === 'error') { setAiAdv({ status: 'error', error: st.error || 'AI 分析失败' }); return }
+      }
+      setAiAdv({ status: 'error', error: '分析超时（超过 4 分钟），请稍后重试' })
+    } catch (e: any) { setAiAdv({ status: 'error', error: e?.message || 'AI 分析请求失败' }) }
+  }, [chartCode, stocks, loadAnalyses])
 
   // 交易时段每 20 秒静默刷新当前K线/分时
   useEffect(() => {
@@ -435,6 +459,14 @@ export function StockDesk() {
               <div className="text-[11px] text-muted">{kTab === 'day' ? '前复权日K · MA5/10/20 · 成交量 · 盘中含今日实时K线' : '当日 1 分钟分时 · 价格/均价 · 分钟成交量 · 可切 5 分钟K · 可回看近 5 个交易日'}</div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
+              {chartCode && (
+                <button
+                  onClick={() => void runStockAiAdvice()}
+                  disabled={aiAdv?.status === 'running'}
+                  className="inline-flex items-center gap-1 rounded-btn border border-amber-500/50 bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-400 hover:bg-amber-500/20 disabled:opacity-60"
+                  title="根据实时行情 + 当日分时 + 日K量价 + 技术指标，由 dsh 内核从股票技术层面给建议（仅供参考，不构成投资建议）"
+                >{aiAdv?.status === 'running' ? 'AI 分析中…' : '✦ AI 技术建议'}</button>
+              )}
               <div className="inline-flex overflow-hidden rounded-btn border border-border">
                 {[{ k: 'day' as const, l: '日K线' }, { k: 'intraday' as const, l: '当日分时' }].map(t => (
                   <button key={t.k} onClick={() => setKTab(t.k)} className={cn('px-2.5 py-1 text-[11px]', kTab === t.k ? 'bg-accent text-white' : 'text-secondary hover:bg-elevated')}>{t.l}</button>
@@ -455,6 +487,20 @@ export function StockDesk() {
               {stocks.map(x => (
                 <button key={x.code} onClick={() => setChartCode(x.code)} className={cn('rounded-btn border px-1.5 py-0.5 text-[10.5px]', chartCode === x.code ? 'border-accent/60 bg-accent/15 text-accent' : 'border-border text-muted hover:border-accent/40')}>{x.name} <span className="font-mono">{x.code}</span></button>
               ))}
+            </div>
+          )}
+          {aiAdv && (
+            <div className={cn('mb-2 rounded-btn border p-3', aiAdv.status === 'error' ? 'border-bear/40 bg-bear/5' : 'border-amber-500/40 bg-amber-500/5')}>
+              <div className="mb-1 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <b className="text-amber-400">✦ AI 技术建议 · {stocks.find(x => x.code === chartCode)?.name || ''} {chartCode}</b>
+                <span className="flex items-center gap-2 text-[10.5px] text-muted">
+                  {aiAdv.status === 'ok' && <span>生成于 {aiAdvAt} · 已存入下方「逐股分析」</span>}
+                  <button onClick={() => setAiAdv(null)} className="hover:text-accent">收起</button>
+                </span>
+              </div>
+              {aiAdv.status === 'running' && <div className="py-2 text-xs text-muted">dsh 内核正在读取实时行情、当日分时、日K量价与技术指标并生成技术面分析（通常 30–90 秒）…</div>}
+              {aiAdv.status === 'error' && <div className="text-xs text-bear">{aiAdv.error}</div>}
+              {aiAdv.status === 'ok' && <MdLite text={aiAdv.content || ''} />}
             </div>
           )}
           {!chartCode && <div className="py-12 text-center text-xs text-muted">添加观察股后，点观察列表任意一行即可查看它的 K 线与当日分时。</div>}

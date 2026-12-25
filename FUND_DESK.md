@@ -164,3 +164,11 @@
 - 个股观察台新增接口：`GET /api/custom/stock-desk/kline?code=<6位>&days=365`（复用 `fund_desk.fetch_kline_live`：东财→腾讯→新浪前复权日K + 腾讯实时行情合成今日实时bar + tech 指标）、`GET /api/custom/stock-desk/intraday?code=<6位>&days=5`（复用 `fetch_intraday`）。`fund_desk._exchange_symbol` 增加北交所 4/8/9→bj。
 - 个股观察台前端「观察股 K 线」面板：默认展示第一只观察股；点列表行或点观察股 chips 切换；页签「日K线 / 当日分时」（分时/5分钟K、回看近5日、交易时段20秒静默刷新）；日K显示实时行情条（现价/涨跌/开高低/昨收/成交量/成交额/换手）。分时面板的成交量单位：腾讯分时 cum_vol 为手，÷10000 → 万手。
 - 说明：创业板/科创板/北交所股票同样适用；分时最高/最低取分钟成交价极值，与日K可能差 1 分钱级。
+
+
+## 个股观察台 · AI 技术建议（2026-12-25）
+
+- 后端 `stock_desk.py`：`POST /api/custom/stock-desk/kline/advice {code, name?, note?}` 创建异步任务（302 返回 `job_id`）；`GET /api/custom/stock-desk/kline/advice/{job_id}` 轮询（`running/ok/error`）。线程内先 `FD.fetch_kline_live(code, 120)` 取实时行情+含实时bar日K+技术指标，再 `FD.fetch_intraday(code,1)` 汇总当日分时要点（现价 vs 分时均价、分时高低点时间、开盘30分钟成交量占比），拼成个股口径 prompt 调 `_run_dsh_text`（超时 240s）。
+- Prompt 固定结构：技术结论（首行必须「偏强观察 / 中性观察 / 偏弱回避」三选一，与逐股分析徽标同口径）/趋势与均线/动能（MACD/RSI）/量能/关键位与情景/风险与观察点（含 T+1、涨跌停、行业大盘数据缺失）/操作参考；红线：只用给定数字、缺失写「数据缺失」、不下单不承诺收益、结尾“以上仅供参考，不构成投资建议”。
+- 结果写入 `data/stock_desk/analyses.json`（`kind:"kline_advice"`、`run_id:"kline-advice-<job>"`、`model:"dsh-kline-technical"`），因此会同时出现在页面下方「逐股分析」并带结论徽标。
+- 前端 `stock-desk/Page.tsx`：K 线面板标题栏「✦ AI 技术建议」按钮（日K/当日分时两个页签都可用），点击后每 2s 轮询（最多 4 分钟），结果卡片显示在图表上方（`MdLite` 渲染，可收起），切观察股自动清空；实测 000768 中航西飞约 31s 返回，结论「偏强观察」，已入库并在逐股分析区显示。

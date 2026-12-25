@@ -573,6 +573,96 @@ def _scheduler_loop() -> None:
 
 
 # --------------------------------------------------------------------------- endpoints
+_KADV_JOBS: dict[str, dict] = {}
+_KADV_LOCK = threading.Lock()
+
+
+def _intraday_brief(code: str) -> str:
+    """当日分时要点（给个股技术建议用）：均价、现价相对均价、开盘30分钟量占比、分时高低点时间。"""
+    try:
+        d = FD.fetch_intraday(code, 1)
+        day = d["days"][0]
+        pts = day.get("points") or []
+        if len(pts) < 2:
+            return "分时数据缺失"
+        last = pts[-1]
+        pc = day.get("prev_close")
+        first30 = [p for p in pts if p["t"] <= "10:00"]
+        v30 = sum(p["vol"] for p in first30)
+        tot = last.get("cum_vol") or sum(p["vol"] for p in pts)
+        hi = max(pts, key=lambda p: p["price"])
+        lo = min(pts, key=lambda p: p["price"])
+        avg = last.get("avg")
+        parts = [
+            f"日期 {day['date']}，已交易 {len(pts)} 分钟（最后 {last['t']}）",
+            f"现价 {last['price']}，均价 {avg}，现价相对均价 {'上方' if avg and last['price'] >= avg else '下方'}（{round((last['price'] / avg - 1) * 100, 2) if avg else '—'}%）",
+            f"分时最高 {hi['price']}（{hi['t']}），最低 {lo['price']}（{lo['t']}）",
+            f"开盘30分钟成交量 {round(v30 / 10000, 2)} 万手，占当前累计成交量 {round(v30 / tot * 100, 1) if tot else '—'}%（越高说明量能越集中在早盘）",
+        ]
+        return "；".join(parts) + "。"
+    except Exception as e:  # noqa: BLE001
+        return f"分时数据缺失（{type(e).__name__}）"
+
+
+def _stock_kline_prompt(code: str, name: str, data: dict, note: str = "") -> str:
+    rt = data.get("realtime") or {}
+    t = data.get("tech") or {}
+    ks = data.get("klines") or []
+    mac = t.get("macd") or {}
+    rows = "\n".join(
+        f"{x['date']} 开{x['open']} 高{x['high']} 低{x['low']} 收{x['close']} 涨跌{x.get('pct')}% 量{x.get('volume')}手" + (f" 额{x.get('amount')}" if x.get("amount") else "") + (" [实时]" if x.get("live") else "")
+        for x in ks[-25:]
+    )
+    return (
+        f"你是个人股票观察台的 A 股技术分析专家。今天 {_today()}。\n"
+        f"分析对象：{name}（{code}）{('；用户观察备注：' + note) if note else ''}。\n\n"
+        "【实时行情（腾讯）】\n"
+        f"现价 {rt.get('price')}，涨跌 {rt.get('pct')}%（{rt.get('change')}），今开 {rt.get('open')}，最高 {rt.get('high')}，最低 {rt.get('low')}，昨收 {rt.get('prev_close')}，"
+        f"成交量 {rt.get('volume')} 手，成交额 {rt.get('amount_wan')} 万元，换手率 {rt.get('turnover')}%，行情时间 {rt.get('time')} {rt.get('raw_time') or ''}，"
+        f"{'已并入今日实时K线' if data.get('live_bar') else '今日尚未开盘/无实时bar，使用最近交易日收盘K线'}。\n\n"
+        "【当日分时要点】\n" + _intraday_brief(code) + "\n\n"
+        "【日K技术指标（前复权，含实时bar）】\n"
+        f"K线日期 {t.get('as_of')}，共 {t.get('bars')} 根；收 {t.get('last')}（{t.get('pct')}%）；MA5 {t.get('ma5')} MA10 {t.get('ma10')} MA20 {t.get('ma20')} MA60 {t.get('ma60')} → {t.get('ma_align')}；"
+        f"vsMA20 {t.get('vs_ma20_pct')}% vsMA60 {t.get('vs_ma60_pct')}%；MACD DIF {mac.get('dif')} DEA {mac.get('dea')} 柱 {mac.get('hist')}（前值 {mac.get('hist_prev')}）；"
+        f"RSI14 {t.get('rsi14')}；量比(当日量/前5日均量) {t.get('vol_ratio5')}；近5/20/60日 {t.get('ret5')}%/{t.get('ret20')}%/{t.get('ret60')}%；"
+        f"20日区间位置 {t.get('pos20_pct')}%（低 {t.get('low20')} 高 {t.get('high20')}）；60日低/高 {t.get('low60')}/{t.get('high60')}。\n\n"
+        "【最近日K（成交量单位：手）】\n" + rows + "\n\n"
+        "请只依据以上数据，用中文 Markdown 输出，固定结构（第一行必须用「偏强观察 / 中性观察 / 偏弱回避」三选一）：\n"
+        "## 技术结论\n（一行：偏强观察 / 中性观察 / 偏弱回避 三选一 + 核心依据 2-3 点；不预测确定性涨跌、不承诺收益）\n"
+        "## 趋势与均线\n## 动能（MACD / RSI）\n## 量能\n（量比、今日成交量相对5日均量、分时量能是否集中在早盘、量价配合）\n"
+        "## 关键位与情景\n（支撑：MA20 / 20日低点；压力：20日高点；写「若放量站上X…」「若跌破Y…」，给出参考价位）\n"
+        "## 风险与观察点\n（2-4 条：含 A 股 T+1、涨跌停/异动、行业与大盘数据缺失等）\n"
+        "## 操作参考\n（只给观察/分批/止盈止损的参考条件与仓位节奏原则，不给具体金额指令、不下单）\n\n"
+        "硬性红线：只用给定数字，缺失写「数据缺失」；不编造消息面、财务、行业数据；不下单、不承诺收益；结尾单独一行写：以上仅供参考，不构成投资建议。"
+    )
+
+
+def _bg_kline_advice(job_id: str, code: str, name: str, note: str, data: dict) -> None:
+    job = _KADV_JOBS[job_id]
+    try:
+        res = _run_dsh_text(_stock_kline_prompt(code, name, data, note), timeout=240)
+        if res.get("status") != "ok":
+            with _KADV_LOCK:
+                job.update({"status": "error", "error": res.get("error") or res.get("status") or "dsh 失败", "finished_at": _now_str()})
+            return
+        final = (res.get("final") or "").strip()
+        date = _today()
+        with _LOCK:
+            items = _read("analyses.json", [])
+            rec = {
+                "id": max([a.get("id", 0) for a in items], default=0) + 1,
+                "date": date, "code": code, "name": name, "content": final, "created_at": _now_str(),
+                "run_id": f"kline-advice-{job_id}", "model": "dsh-kline-technical", "kind": "kline_advice",
+            }
+            items.append(rec)
+            _write("analyses.json", items)
+        with _KADV_LOCK:
+            job.update({"status": "ok", "content": final, "advice_id": rec["id"], "duration_s": res.get("duration_s"), "finished_at": _now_str()})
+    except Exception as e:  # noqa: BLE001
+        with _KADV_LOCK:
+            job.update({"status": "error", "error": f"{type(e).__name__}: {str(e)[:200]}", "finished_at": _now_str()})
+
+
 def setup(registrar: BackendExtensionRegistrar) -> None:
     router = APIRouter(prefix="/api/custom/stock-desk", tags=["custom-stock-desk"])
 
@@ -690,6 +780,39 @@ def setup(registrar: BackendExtensionRegistrar) -> None:
         except Exception as e:  # noqa: BLE001
             return JSONResponse({"ok": False, "error": f"分时获取失败: {e}"}, status_code=502)
         return JSONResponse({"ok": True, **data})
+
+    @router.post("/kline/advice")
+    async def stock_kline_advice(request: Request) -> JSONResponse:
+        body = await request.json()
+        code = str(body.get("code") or "").strip()
+        if not re.fullmatch(r"\d{6}", code):
+            return JSONResponse({"ok": False, "error": "股票代码必须是 6 位数字"}, status_code=400)
+        cur = next((x for x in _stocks() if x.get("code") == code), None)
+        note = str(body.get("note") or (cur or {}).get("note") or "").strip()
+        try:
+            data = FD.fetch_kline_live(code, 120, 1)
+        except Exception as e:  # noqa: BLE001
+            return JSONResponse({"ok": False, "error": f"K线获取失败: {e}"}, status_code=502)
+        if not data.get("klines"):
+            return JSONResponse({"ok": False, "error": "没有取到该股票的K线"}, status_code=404)
+        name = str(body.get("name") or (cur or {}).get("name") or data.get("name") or code)
+        job_id = uuid.uuid4().hex[:12]
+        with _KADV_LOCK:
+            _KADV_JOBS[job_id] = {"job_id": job_id, "status": "running", "created_at": _now_str(), "code": code, "name": name, "stage": "dsh 个股技术分析中…"}
+            for k in list(_KADV_JOBS.keys())[:-20]:
+                if _KADV_JOBS[k].get("status") != "running":
+                    _KADV_JOBS.pop(k, None)
+        threading.Thread(target=_bg_kline_advice, args=(job_id, code, name, note, data), daemon=True, name=f"stock-kadv-{job_id}").start()
+        return JSONResponse({"ok": True, "job_id": job_id, "status": "running"}, status_code=202)
+
+    @router.get("/kline/advice/{job_id}")
+    def stock_kline_advice_status(job_id: str) -> JSONResponse:
+        with _KADV_LOCK:
+            job = dict(_KADV_JOBS.get(job_id) or {})
+        if not job:
+            return JSONResponse({"ok": False, "error": "任务不存在或已过期"}, status_code=404)
+        job["ok"] = True
+        return JSONResponse(job)
 
     @router.get("/config")
     def get_config() -> dict:

@@ -25,7 +25,14 @@ interface OverviewData {
   divergence: Divergence | null
   verdict: Verdict
   history: History
+  margin?: MarginData | null
   notes?: { history_days: number; warmup: string }
+}
+interface MarginLatest { date: string; rzye_yi: number; rzjme_yi: number | null; rzjme5_yi: number | null; rqye_yi: number | null; rzrqye_yi: number | null; rzyezb: number | null }
+interface MarginData {
+  available: boolean; error?: string | null; fetched_at?: string | null
+  latest?: MarginLatest | null
+  history?: { dates: string[]; rzye_yi: (number | null)[]; rzjme_yi: (number | null)[]; rzyezb: (number | null)[] }
 }
 interface RealtimeData { ok: boolean; at?: string; up?: number; down?: number; flat?: number; total?: number; up_ratio?: number | null; amount_yi?: number | null; arms_live?: number | null; limit_up_est?: number; limit_down_est?: number; src?: string; elapsed_s?: number; error?: string }
 interface SectorItem { code: string; name: string; count?: number | null; pct: number; amount_yi?: number | null; main_net_yi: number | null; up: number | null; down: number | null; leader: string | null; leader_pct: number | null }
@@ -205,6 +212,31 @@ function LimitChart({ h }: { h: History }) {
       ],
     }, true)
   }, [h])
+  return <div ref={ref} className="h-[260px] w-full" />
+}
+
+/** 6) 两融余额 / 融资净买入 */
+function MarginChart({ m }: { m: MarginData }) {
+  const ref = useEchart(ch => {
+    const hist = m.history
+    const dates = hist?.dates || []
+    const jme = hist?.rzjme_yi || []
+    ch.setOption({
+      animation: false, backgroundColor: 'transparent',
+      legend: { top: 0, left: 4, itemWidth: 14, itemHeight: 8, textStyle: { color: MUTED, fontSize: 11 } },
+      tooltip: { ...TOOLTIP },
+      grid: [{ left: 56, right: 56, top: 28, bottom: 30 }],
+      xAxis: [{ type: 'category', data: dates, boundaryGap: true, ...AXIS }],
+      yAxis: [
+        { type: 'value', name: '融资余额(亿)', scale: true, nameTextStyle: { color: MUTED, fontSize: 10 }, ...AXIS },
+        { type: 'value', name: '净买入(亿)', nameTextStyle: { color: MUTED, fontSize: 10 }, ...AXIS, splitLine: { show: false }, axisLabel: { color: MUTED, fontSize: 10 }, axisLine: { lineStyle: { color: 'rgba(138,148,166,0.25)' } } },
+      ],
+      series: [
+        { name: '融资余额(亿)', type: 'line', yAxisIndex: 0, data: hist?.rzye_yi || [], showSymbol: false, lineStyle: { width: 1.8, color: ACCENT }, itemStyle: { color: ACCENT }, areaStyle: { color: 'rgba(245,158,11,0.10)' } },
+        { name: '融资净买入(亿)', type: 'bar', yAxisIndex: 1, data: jme, barMaxWidth: 5, itemStyle: { color: (p: any) => ((p.value ?? 0) >= 0 ? UP : DOWN) } },
+      ],
+    }, true)
+  }, [m])
   return <div ref={ref} className="h-[260px] w-full" />
 }
 
@@ -443,6 +475,22 @@ export function MarketSystem() {
                 <div className="mb-1 px-1 text-[11px] text-secondary">短线情绪：涨停/跌停家数（跌停向下画）＋ 最高连板（阶梯线）＋ 晋级率 / 炸板率（主板估算，右轴%）</div>
                 <LimitChart h={h} />
               </div>
+              {data.margin?.available && data.margin.latest && data.margin.history && (
+                <>
+                  <div className="rounded-card border border-border bg-surface/40 p-2 xl:col-span-2">
+                    <div className="mb-1 flex flex-wrap items-center gap-x-4 gap-y-1 px-1 text-[11px] text-secondary">
+                      <span className="text-secondary">两融杠杆资金：融资余额（线）＋ 融资净买入（柱，红正绿负，右轴亿）</span>
+                      <span>两融余额 <span className="text-primary">{data.margin.latest.rzrqye_yi} 亿</span></span>
+                      <span>融资余额 <span className="text-primary">{data.margin.latest.rzye_yi} 亿</span></span>
+                      <span>当日融资净买入 <span className={pctCls(data.margin.latest.rzjme_yi)}>{data.margin.latest.rzjme_yi ?? '—'} 亿</span></span>
+                      <span>近5日累计 <span className={pctCls(data.margin.latest.rzjme5_yi)}>{data.margin.latest.rzjme5_yi ?? '—'} 亿</span></span>
+                      <span>占流通市值 <span className="text-primary">{data.margin.latest.rzyezb ?? '—'}%</span></span>
+                      <span className="text-muted">截至 {data.margin.latest.date}（东财两融，通常滞后 1 个交易日）</span>
+                    </div>
+                    <MarginChart m={data.margin} />
+                  </div>
+                </>
+              )}
             </div>
 
             {/* 板块实时（东财） */}

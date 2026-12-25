@@ -754,6 +754,63 @@ def _sectors(force: bool = False) -> dict:
     return out
 
 
+_MARGIN_TTL_S = 1800
+
+
+def _fetch_margin_rows() -> list[dict]:
+    """东方财富两融余额历史（沪深两市合计，日频）。"""
+    url = (
+        "https://datacenter-web.eastmoney.com/api/data/v1/get?reportName=RPTA_RZRQ_LSHJ"
+        "&columns=ALL&sortColumns=DIM_DATE&sortTypes=-1&pageSize=600&pageNumber=1&source=WEB&client=WEB"
+    )
+    txt = market_data.http_get(
+        url,
+        headers={"User-Agent": "Mozilla/5.0", "Referer": "https://data.eastmoney.com/"},
+        timeout=12,
+        encoding="utf-8",
+    )
+    j = json.loads(txt)
+    data = ((j.get("result") or {}).get("data")) or []
+    out: list[dict] = []
+    for r in data:
+        d = str(r.get("DIM_DATE") or "")[:10]
+        if not d:
+            continue
+        out.append({
+            "date": d,
+            "rzye_yi": _r((r.get("RZYE") or 0) / 1e8, 1),
+            "rzjme_yi": _r((r.get("RZJME") or 0) / 1e8, 2),
+            "rzjme5_yi": _r((r.get("RZJME5D") or 0) / 1e8, 1),
+            "rqye_yi": _r((r.get("RQYE") or 0) / 1e8, 1),
+            "rzrqye_yi": _r((r.get("RZRQYE") or 0) / 1e8, 1),
+            "rzyezb": _r(r.get("RZYEZB"), 2),
+        })
+    out.sort(key=lambda x: x["date"])
+    return out
+
+
+def _margin(force: bool = False) -> dict:
+    """两融余额序列（融资余额/融资净买入/占流通市值），缓存 margin.json，30 分钟刷新一次。"""
+    path = _root() / "margin.json"
+    now = time.time()
+    cached = _read_json(path, None) or {}
+    if not force and cached.get("rows") and now - float(cached.get("ts") or 0) < _MARGIN_TTL_S:
+        return cached
+    try:
+        rows = _fetch_margin_rows()
+    except Exception as e:  # noqa: BLE001
+        if cached.get("rows"):
+            cached["error"] = f"刷新失败，沿用缓存: {str(e)[:100]}"
+            return cached
+        return {"ts": 0.0, "rows": [], "error": str(e)[:150]}
+    data = {"ts": now, "fetched_at": _now_str(), "rows": rows, "error": None}
+    try:
+        _write_json(path, data)
+    except Exception:  # noqa: BLE001
+        pass
+    return data
+
+
 # --------------------------------------------------------------------------- payload
 def _overview_payload(days: int = 250) -> dict:
     s = _series()
@@ -839,8 +896,52 @@ def _overview_payload(days: int = 250) -> dict:
         "index_pct": latest_pct,
         "index_20d": idx_20d,
     }
+    # 两融余额（东财 datacenter，日频；与本地日K日期对齐）
+    mg = _margin()
+    mg_rows = mg.get("rows") or []
+    mg_map = {r["date"]: r for r in mg_rows}
+    margin: dict[str, Any] = {"available": bool(mg_rows), "error": mg.get("error"), "fetched_at": mg.get("fetched_at")}
+    if mg_rows:
+        aligned = [mg_map.get(d) for d in dates]
+        mg_latest = next((r for r in reversed(mg_rows) if r.get("rzye_yi")), None)
+        mg_prev = None
+        if mg_latest:
+            idx_l = mg_rows.index(mg_latest)
+            if idx_l >= 1:
+                mg_prev = mg_rows[idx_l - 1]
+        margin.update({
+            "latest": mg_latest,
+            "history": {
+                "dates": dates,
+                "rzye_yi": [r["rzye_yi"] if r else None for r in aligned],
+                "rzjme_yi": [r["rzjme_yi"] if r else None for r in aligned],
+                "rzyezb": [r["rzyezb"] if r else None for r in aligned],
+            },
+        })
+        if mg_latest:
+            chg = None
+            if mg_prev and mg_prev.get("rzye_yi"):
+                chg = _r(mg_latest["rzye_yi"] - mg_prev["rzye_yi"], 1)
+            j5 = mg_latest.get("rzjme5_yi")
+            if j5 is None:
+                m_tone, m_label = "neutral", "中性"
+            elif j5 >= 100:
+                m_tone, m_label = "bull", "加杠杆"
+            elif j5 <= -100:
+                m_tone, m_label = "bear", "去杠杆"
+            else:
+                m_tone, m_label = "neutral", "中性"
+            be["signals"].append({
+                "key": "margin", "title": "两融余额 / 融资净买入",
+                "value": (f"两融余额 {mg_latest.get('rzrqye_yi')} 亿（融资 {mg_latest.get('rzye_yi')} 亿，较前日 {chg if chg is not None else '—'} 亿，占流通市值 {mg_latest.get('rzyezb')}%）"
+                          f"｜当日融资净买入 {mg_latest.get('rzjme_yi')} 亿 · 近5日累计 {j5 if j5 is not None else '—'} 亿（{mg_latest.get('date')}）"),
+                "state": "neutral", "label": m_label, "tone": m_tone,
+                "desc": "融资余额 = 投资者借钱买股的未偿还余额，反映杠杆资金意愿；近5日融资净买入累计 ≥ +100 亿视为加杠杆（偏强）、≤ -100 亿视为去杠杆（偏弱）。数据来自东方财富两融历史，较行情滞后 1 个交易日左右。",
+            })
+
     return {
         "ok": True,
+        "margin": margin,
         "updated_at": _now_str(),
         "built_at": s.get("built_at"),
         "data_latest": s.get("data_latest"),

@@ -38,6 +38,12 @@ const PAGE_LABELS: Record<string, string> = {
   '/indices': '指数',
   '/data': '数据',
   '/settings': '设置',
+  '/fund-desk': '基金工作台',
+  '/market-system': '市场交易系统',
+  '/stock-desk': '个股观察台',
+  '/etf-rotation': 'ETF轮动',
+  '/strategy-radar': '策略情报',
+  '/paper': '模拟盘',
 }
 
 export function AssistantLauncher(props: AnySlotContext) {

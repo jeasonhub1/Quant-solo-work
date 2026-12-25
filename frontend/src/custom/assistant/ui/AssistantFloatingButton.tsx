@@ -54,7 +54,7 @@ function saveY(y: number) {
 }
 
 export function AssistantFloatingButton() {
-  const { open, sending, fabVisible } = useAssistantStore()
+  const { open, sending, fabVisible, mode } = useAssistantStore()
   const [y, setY] = useState<number>(() => loadY())
   const tabRef = useRef<HTMLButtonElement>(null)
   const dragRef = useRef({ active: false, moved: false, offsetY: 0 })
@@ -156,21 +156,28 @@ export function AssistantFloatingButton() {
         )}
       />
       <Sparkles className="h-3.5 w-3.5 text-[#7C3AED] transition-transform duration-150 ease-smooth group-hover:scale-110 dark:text-[#A78BFA]" />
-      <span className="select-none font-mono text-[9px] font-medium leading-none tracking-wider text-secondary transition-colors group-hover:text-foreground">
-        AI
+      <span
+        className={cn(
+          'select-none rounded-[3px] px-1 py-px text-[9px] font-semibold leading-none tracking-wider',
+          mode === 'fund'
+            ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+            : 'bg-accent/15 text-accent',
+        )}
+      >
+        {mode === 'fund' ? '基金' : '股票'}
       </span>
       {/* 悬停左侧滑出快捷提示 (按下拖拽时自动隐藏, 不干扰命中区) */}
       <span
         aria-hidden="true"
         className={cn(
-          'pointer-events-none absolute right-full mr-2 flex items-center gap-1.5 whitespace-nowrap',
+          'pointer-events-none absolute right-full mr-3 flex items-center gap-1.5 whitespace-nowrap',
           'rounded-btn border border-border bg-surface/95 px-2 py-1 text-[11px] font-medium text-foreground shadow-md backdrop-blur-md',
           'translate-x-1 opacity-0 transition-all duration-150 ease-smooth',
           'group-hover:translate-x-0 group-hover:opacity-100 group-focus-visible:translate-x-0 group-focus-visible:opacity-100',
           'group-active:opacity-0',
         )}
       >
-        <span>AI 助手</span>
+        <span>AI 助手 · {mode === 'fund' ? '基金模式' : '股票模式'}</span>
         <kbd className="rounded border border-border bg-elevated px-1 py-px font-mono text-[10px] text-muted">⌘K</kbd>
       </span>
       {sending && (

@@ -38,8 +38,9 @@ import { getPageScale } from '@/lib/pageZoom'
 import { RUNNINGHUB_API_URL, RUNNINGHUB_PROMO, useDeepSeekFlashOffer } from '@/lib/sponsor-discount'
 import { usePreferences } from '@/lib/useSharedQueries'
 import {
-  fetchAssistantStatus,
   fetchAssistantSuggests,
+  fetchDshStatus,
+  type AssistantMode,
   type AssistantStatus,
   type QuickSuggest,
 } from '../client'
@@ -50,6 +51,7 @@ import {
   retryLast,
   selectSession,
   sendMessage,
+  setMode,
   stopSending,
   useAssistantStore,
 } from '../store'
@@ -104,6 +106,61 @@ function clampWidth(width: number): number {
   return Math.min(Math.max(width, minWidth), maxWidth)
 }
 
+const MODE_LABELS: Record<AssistantMode, string> = { stock: '股票', fund: '基金' }
+
+const MODE_META: Record<AssistantMode, { title: string; subtitle: string; placeholder: string }> = {
+  stock: {
+    title: '有什么可以帮你？',
+    subtitle: 'dsh 股票模式 · 实时行情/板块/基差/个股 K 线技术面',
+    placeholder: '问股票行情、板块、个股技术面…',
+  },
+  fund: {
+    title: '基金助手在听',
+    subtitle: 'dsh 基金模式 · 持仓事实包 + 市场/技术/诊断/策略/风控专家',
+    placeholder: '问基金持仓、调仓、风险、买卖点…',
+  },
+}
+
+/** 基金模式空会话快捷提问 (dsh 基金专家 + 事实包)。 */
+const FUND_SUGGESTS: { id: string; label: string; prompt: string; group: string }[] = [
+  { id: 'f1', group: '持仓体检', label: '今天适合调仓吗？', prompt: '结合当前持仓、市场环境和我的策略规则，今天适合调仓吗？' },
+  { id: 'f2', group: '持仓体检', label: '持仓有什么风险？', prompt: '我现在的基金持仓有什么风险？按重要性列 3 点。' },
+  { id: 'f3', group: '操作建议', label: '现在该买还是卖？', prompt: '按 baskets 目标和当前偏离，接下来 1-2 周建议买什么、卖什么、各多少？' },
+  { id: 'f4', group: '操作建议', label: '持有期/赎回到期提醒', prompt: '哪些持仓有持有期或赎回约束？最近有哪些可以安全操作？' },
+  { id: 'f5', group: '外盘参考', label: '场内 ETF 技术面', prompt: '我持仓对应的场内 ETF 技术面如何？给关键价位。' },
+]
+
+/** 模式切换: 股票 / 基金 两段式按钮。 */
+function ModeSwitch({ mode, disabled }: { mode: AssistantMode; disabled: boolean }) {
+  return (
+    <div
+      role="tablist"
+      aria-label="助手模式"
+      className="inline-flex shrink-0 items-center rounded-btn border border-border bg-base/60 p-0.5"
+    >
+      {(['stock', 'fund'] as AssistantMode[]).map(m => (
+        <button
+          key={m}
+          type="button"
+          role="tab"
+          aria-selected={mode === m}
+          disabled={disabled}
+          title={MODE_META[m].subtitle}
+          onClick={() => setMode(m)}
+          className={cn(
+            'cursor-pointer rounded-[6px] px-2.5 py-0.5 text-[11px] font-medium transition-colors duration-150 ease-smooth disabled:cursor-not-allowed disabled:opacity-50',
+            mode === m
+              ? 'bg-accent text-white shadow-sm'
+              : 'text-secondary hover:text-foreground',
+          )}
+        >
+          {MODE_LABELS[m]}
+        </button>
+      ))}
+    </div>
+  )
+}
+
 export function AssistantDrawer() {
   const { open, sending, sessions, activeId } = useAssistantStore()
   const { data: prefs } = usePreferences()
@@ -149,9 +206,10 @@ function DrawerPanel({
   sending: boolean
   messages: DrawerMessages
 }) {
-  const { sessions, activeId } = useAssistantStore()
+  const { sessions, activeId, mode } = useAssistantStore()
   const [status, setStatus] = useState<AssistantStatus | null>(null)
   const [suggests, setSuggests] = useState<QuickSuggest[]>([])
+  const [dshAvailable, setDshAvailable] = useState<boolean | null>(null)
   const customWidthRef = useRef(loadSavedWidth() !== null)
   const [width, setWidth] = useState(() => {
     const saved = loadSavedWidth()
@@ -166,7 +224,18 @@ function DrawerPanel({
 
   useEffect(() => {
     let cancelled = false
-    fetchAssistantStatus().then(s => { if (!cancelled) setStatus(s) }).catch(() => {})
+    fetchDshStatus()
+      .then(s => {
+        if (cancelled) return
+        setDshAvailable(s.available)
+        setStatus({
+          configured: s.available,
+          provider: s.kernel,
+          model: 'dsh',
+          supports_tools: s.available,
+        })
+      })
+      .catch(() => { if (!cancelled) setDshAvailable(false) })
     fetchAssistantSuggests().then(list => { if (!cancelled) setSuggests(list) }).catch(() => {})
     return () => { cancelled = true }
   }, [])
@@ -227,9 +296,9 @@ function DrawerPanel({
       role="complementary"
       aria-label="AI 助手"
     >
-      <DrawerHeader status={status} sessions={sessions} activeId={activeId} sending={sending} />
-      <MessageList messages={messages} sending={sending} status={status} suggests={suggests} />
-      <InputArea sending={sending} blocked={status ? !status.supports_tools : false} />
+      <DrawerHeader status={status} sessions={sessions} activeId={activeId} sending={sending} mode={mode} />
+      <MessageList messages={messages} sending={sending} status={status} suggests={suggests} mode={mode} />
+      <InputArea sending={sending} blocked={dshAvailable === false || (status ? !status.supports_tools : false)} mode={mode} />
 
       {/* 左缘拖拽调宽: 12px 命中区居中跨在 1px 左边框两侧, 避免仅靠内侧导致触发点偏右 */}
       <div
@@ -305,11 +374,13 @@ function DrawerHeader({
   sessions,
   activeId,
   sending,
+  mode,
 }: {
   status: AssistantStatus | null
   sessions: ReturnType<typeof useAssistantStore>['sessions']
   activeId: string
   sending: boolean
+  mode: AssistantMode
 }) {
   const [menuOpen, setMenuOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -318,10 +389,11 @@ function DrawerHeader({
     <div className="assistant-header relative flex min-h-14 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-border px-4 py-2">
       <Sparkles className="h-4 w-4 shrink-0 text-accent" />
       <span className="shrink-0 text-sm font-semibold text-foreground">AI 助手</span>
+      <ModeSwitch mode={mode} disabled={sending} />
       {status?.model && (
         <span
-          className="min-w-0 max-w-[min(30%,calc(100%_-_232px))] truncate rounded-btn bg-elevated px-1.5 py-0.5 font-mono text-[10px] text-muted"
-          title={`模型: ${status.model}\n供应商: ${status.provider ?? '-'}`}
+          className="min-w-0 max-w-[min(24%,calc(100%_-_320px))] truncate rounded-btn bg-elevated px-1.5 py-0.5 font-mono text-[10px] text-muted"
+          title={`内核: ${status.provider ?? 'dsh'}\n模型: ${status.model ?? '-'}`}
         >
           {status.model}
         </span>
@@ -489,7 +561,15 @@ function SessionMenu({
               onClick={() => { selectSession(session.id); onDone() }}
               title={session.title}
             >
-              <span className="block truncate">{session.title || '新对话'}</span>
+              <span className="flex items-center gap-1 truncate">
+                <span className={cn(
+                  'shrink-0 rounded px-1 py-px text-[9px] leading-none',
+                  (session.mode === 'fund') ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400' : 'bg-accent/15 text-accent',
+                )}>
+                  {MODE_LABELS[session.mode === 'fund' ? 'fund' : 'stock']}
+                </span>
+                <span className="truncate">{session.title || '新对话'}</span>
+              </span>
               <span className="block text-[10px] leading-tight text-muted">
                 {formatSessionTime(session.createdAt)}
               </span>
@@ -539,11 +619,13 @@ function MessageList({
   sending,
   status,
   suggests,
+  mode,
 }: {
   messages: DrawerMessages
   sending: boolean
   status: AssistantStatus | null
   suggests: QuickSuggest[]
+  mode: AssistantMode
 }) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const pinnedRef = useRef(true)
@@ -571,7 +653,7 @@ function MessageList({
     <div className="relative min-h-0 flex-1">
       <div ref={scrollRef} onScroll={onScroll} className="h-full space-y-4 overflow-y-auto px-5 py-4">
         {messages.length === 0 ? (
-          <EmptyState status={status} suggests={suggests} />
+          <EmptyState status={status} suggests={mode === 'fund' ? FUND_SUGGESTS : suggests} mode={mode} />
         ) : (
           messages.map(message => (
             <AssistantMessageView key={message.id} message={message} onRetry={sending ? undefined : retryLast} />
@@ -606,29 +688,29 @@ const SUGGEST_GROUP_ICONS: Record<string, typeof TrendingUp> = {
   数据与扩展: Database,
 }
 
-function EmptyState({ status, suggests }: { status: AssistantStatus | null; suggests: QuickSuggest[] }) {
+function EmptyState({ status, suggests, mode }: { status: AssistantStatus | null; suggests: QuickSuggest[]; mode: AssistantMode }) {
   const navigate = useNavigate()
 
-  if (status && !status.configured) {
+  if (mode === 'stock' && status && !status.configured) {
     return (
       <div className="rounded-card border border-warning/30 bg-warning/5 p-4 text-sm">
         <div className="flex items-center gap-1.5 font-medium text-warning">
           <Settings2 className="h-4 w-4" />
-          AI 未配置
+          dsh 未就绪
         </div>
-        <p className="mt-1.5 text-secondary">AI 助手需要先配置 AI 供应商和 API Key 才能对话。</p>
+        <p className="mt-1.5 text-secondary">未检测到 dsh CLI 或 DeepSeek Key，请检查 dsh 运行时与 ~/.dsh/.credentials.yaml。</p>
         <button
           type="button"
           onClick={() => navigate('/settings?tab=ai')}
           className="mt-2 cursor-pointer rounded-btn bg-accent px-3 py-1.5 text-xs text-white transition-colors duration-150 ease-smooth hover:bg-accent/90"
         >
-          去设置页配置
+          去设置页查看
         </button>
       </div>
     )
   }
 
-  if (status && !status.supports_tools) {
+  if (mode === 'stock' && status && !status.supports_tools) {
     return (
       <div className="rounded-card border border-warning/30 bg-warning/5 p-4 text-sm">
         <div className="flex items-center gap-1.5 font-medium text-warning">
@@ -670,8 +752,8 @@ function EmptyState({ status, suggests }: { status: AssistantStatus | null; sugg
         <div className="mx-auto flex h-9 w-9 items-center justify-center rounded-full bg-accent/15 text-accent">
           <Bot className="h-4.5 w-4.5" />
         </div>
-        <p className="mt-2 text-sm font-medium text-foreground">有什么可以帮你？</p>
-        <p className="mt-1 text-xs text-muted">基于本地真实数据回答 · 每次取数都可展开核对</p>
+        <p className="mt-2 text-sm font-medium text-foreground">{MODE_META[mode].title}</p>
+        <p className="mt-1 text-xs text-muted">{MODE_META[mode].subtitle}</p>
       </div>
 
       {[...groups.entries()].map(([group, items]) => {
@@ -698,21 +780,22 @@ function EmptyState({ status, suggests }: { status: AssistantStatus | null; sugg
         )
       })}
 
-      <div className="rounded-card border border-dashed border-border bg-base/40 px-3.5 py-3 text-xs">
-        <div className="flex items-center gap-1.5 font-medium text-foreground">
-          <Puzzle className="h-3.5 w-3.5 text-accent" />
-          扩展内容同样可以问
+      {mode === 'stock' && (
+        <div className="rounded-card border border-dashed border-border bg-base/40 px-3.5 py-3 text-xs">
+          <div className="flex items-center gap-1.5 font-medium text-foreground">
+            <Puzzle className="h-3.5 w-3.5 text-accent" />
+            双模式与多轮对话
+          </div>
+          <p className="mt-1 leading-relaxed text-secondary">
+            顶部可切换「股票 / 基金」模式：股票模式直连实时行情与个股 K 线技术面工具，基金模式读取基金工作台持仓事实包并调用 5 位投研专家。同一会话内可持续追问。
+          </p>
         </div>
-        <p className="mt-1 leading-relaxed text-secondary">
-          扩展数据表、自定义策略与信号等扩展内容都能问答互动, 比如「我的扩展数据表里有什么」「看看最新一张的数据」。
-          AI 助手本身也是一个 custom 扩展模块。
-        </p>
-      </div>
+      )}
     </div>
   )
 }
 
-function InputArea({ sending, blocked }: { sending: boolean; blocked: boolean }) {
+function InputArea({ sending, blocked, mode }: { sending: boolean; blocked: boolean; mode: AssistantMode }) {
   const [text, setText] = useState('')
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
@@ -754,7 +837,7 @@ function InputArea({ sending, blocked }: { sending: boolean; blocked: boolean })
           value={text}
           rows={1}
           disabled={blocked}
-          placeholder={blocked ? '请先在设置页配置 AI' : '问点什么…'}
+          placeholder={blocked ? 'dsh 不可用，请检查运行时与 DeepSeek Key' : MODE_META[mode].placeholder}
           onChange={e => { setText(e.target.value); autoGrow() }}
           onKeyDown={onKeyDown}
           className="max-h-36 min-h-[40px] flex-1 resize-none rounded-btn bg-transparent px-3 py-2 text-sm text-foreground outline-none placeholder:text-muted/80 disabled:cursor-not-allowed"

@@ -60,9 +60,18 @@ export interface ChatHistoryMessage {
   reasoning_context?: string
 }
 
+export type AssistantMode = 'stock' | 'fund'
+
 export interface AssistantContext {
   page?: string
   symbol?: string
+}
+
+export interface DshChatBody {
+  mode: AssistantMode
+  messages: ChatHistoryMessage[]
+  session_id: string
+  context?: AssistantContext
 }
 
 async function requestJson<T>(path: string): Promise<T> {
@@ -73,6 +82,20 @@ async function requestJson<T>(path: string): Promise<T> {
 
 export function fetchAssistantStatus(): Promise<AssistantStatus> {
   return requestJson<AssistantStatus>('/api/custom/assistant/status')
+}
+
+export interface DshStatus {
+  ok: boolean
+  kernel: string
+  available: boolean
+  cli_exists: boolean
+  key_present: boolean
+  stock_bridge_exists: boolean
+  modes: { id: AssistantMode; label: string; desc: string }[]
+}
+
+export function fetchDshStatus(): Promise<DshStatus> {
+  return requestJson<DshStatus>('/api/custom/dsh-chat/status')
 }
 
 export function fetchAssistantSuggests(): Promise<QuickSuggest[]> {
@@ -95,7 +118,23 @@ export async function* assistantChatStream(
   body: { messages: ChatHistoryMessage[]; context?: AssistantContext },
   signal?: AbortSignal,
 ): AsyncGenerator<AssistantEvent> {
-  const res = await fetch('/api/custom/assistant/chat', {
+  yield* streamChat('/api/custom/assistant/chat', body, signal)
+}
+
+/** dsh 内核对话 (股票/基金双模式, 服务端按 session_id 续接多轮); 事件协议同上。 */
+export async function* dshChatStream(
+  body: DshChatBody,
+  signal?: AbortSignal,
+): AsyncGenerator<AssistantEvent> {
+  yield* streamChat('/api/custom/dsh-chat/chat', body, signal)
+}
+
+async function* streamChat(
+  url: string,
+  body: unknown,
+  signal?: AbortSignal,
+): AsyncGenerator<AssistantEvent> {
+  const res = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),

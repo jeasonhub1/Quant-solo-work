@@ -8,11 +8,12 @@
  */
 import { useSyncExternalStore } from 'react'
 import {
-  assistantChatStream,
   decideAssistantAction,
+  dshChatStream,
   type AssistantChart,
   type AssistantContext,
   type AssistantEvent,
+  type AssistantMode,
   type ChatHistoryMessage,
 } from './client'
 import { mergeSessions } from './sessionsMerge'
@@ -47,11 +48,19 @@ export type ChatMessage =
   | { id: string; role: 'error'; kind: string; message: string; hint?: string; ts: number }
   | { id: string; role: 'notice'; content: string; ts: number }
 
+export type { AssistantMode } from './client'
+
 export interface AssistantSession {
   id: string
   title: string
   createdAt: number
   messages: ChatMessage[]
+  /** dsh 内核模式: stock=股票(行情/MCP 工具), fund=基金(基金工作台事实包+投研专家); 旧会话缺省按 stock 处理 */
+  mode?: AssistantMode
+}
+
+function sessionMode(session: AssistantSession | null | undefined): AssistantMode {
+  return session?.mode === 'fund' ? 'fund' : 'stock'
 }
 
 interface AssistantState {
@@ -59,6 +68,8 @@ interface AssistantState {
   activeId: string
   open: boolean
   sending: boolean
+  /** 当前对话模式 (与 activeId 指向会话的 mode 保持一致) */
+  mode: AssistantMode
   /** 悬浮球是否显示 (纯 UI 偏好, 经 uiPrefs 双写持久化, 不随聊天会话同步) */
   fabVisible: boolean
 }
@@ -71,9 +82,14 @@ const MAX_SESSION_MESSAGES = 200
 const MAX_INPUT_CHARS = 4000
 
 const FAB_STORAGE_KEY = 'assistant.fab.enabled'
+const MODE_STORAGE_KEY = 'assistant.mode.v1'
 
 function loadFabVisible(): boolean {
   try { return localStorage.getItem(FAB_STORAGE_KEY) !== '0' } catch { return true }
+}
+
+function loadMode(): AssistantMode {
+  try { return localStorage.getItem(MODE_STORAGE_KEY) === 'fund' ? 'fund' : 'stock' } catch { return 'stock' }
 }
 
 let state: AssistantState = {
@@ -81,6 +97,7 @@ let state: AssistantState = {
   activeId: '',
   open: false,
   sending: false,
+  mode: loadMode(),
   fabVisible: loadFabVisible(),
 }
 
@@ -170,7 +187,8 @@ function loadSessions() {
     const activeId = parsed.activeId && sessions.some(s => s.id === parsed.activeId)
       ? parsed.activeId
       : sessions[0]?.id ?? ''
-    state = { ...state, sessions, activeId }
+    const active = sessions.find(s => s.id === activeId) ?? null
+    state = { ...state, sessions, activeId, mode: active ? sessionMode(active) : state.mode }
   } catch { /* 损坏数据视为无历史 */ }
 }
 
@@ -185,7 +203,7 @@ export function activeSession(): AssistantSession | null {
 function ensureSession(): AssistantSession {
   let session = activeSession()
   if (!session) {
-    session = { id: uid(), title: '新对话', createdAt: Date.now(), messages: [] }
+    session = { id: uid(), title: '新对话', createdAt: Date.now(), messages: [], mode: state.mode }
     setState({ sessions: [session, ...state.sessions], activeId: session.id })
   }
   return session
@@ -258,6 +276,7 @@ async function runGeneration() {
   // 生成的终态 (中断提示/流式收敛) 必须落在发起会话: 中途切换或删除会话时
   // activeId 已变, 若按 activeId 追加会把"已中断"写进无关的新会话。
   const generationSessionId = state.activeId
+  const mode = sessionMode(activeSession())
   const cursor: TurnCursor = { footprintId: uid(), assistantId: uid(), sessionId: generationSessionId }
   appendMessage({ id: cursor.footprintId, role: 'footprint', calls: [], ts: Date.now() })
   appendMessage({ id: cursor.assistantId, role: 'assistant', content: '', ts: Date.now(), streaming: true })
@@ -265,8 +284,8 @@ async function runGeneration() {
 
   abortController = new AbortController()
   try {
-    for await (const event of assistantChatStream(
-      { messages: history, context: pageContext },
+    for await (const event of dshChatStream(
+      { mode, messages: history, session_id: generationSessionId, context: pageContext },
       abortController.signal,
     )) {
       applyEvent(event, cursor)
@@ -490,14 +509,40 @@ export function toggleAssistant() {
 
 export function newSession() {
   if (state.sending) stopSending()
-  const session: AssistantSession = { id: uid(), title: '新对话', createdAt: Date.now(), messages: [] }
+  const session: AssistantSession = { id: uid(), title: '新对话', createdAt: Date.now(), messages: [], mode: state.mode }
   setState({ sessions: [session, ...state.sessions].slice(0, MAX_SESSIONS), activeId: session.id })
 }
 
 export function selectSession(id: string) {
   if (id === state.activeId) return
   if (state.sending) stopSending()
-  setState({ activeId: id }, false)
+  const target = state.sessions.find(s => s.id === id)
+  if (target) {
+    try { localStorage.setItem(MODE_STORAGE_KEY, sessionMode(target)) } catch { /* 忽略 */ }
+  }
+  setState({ activeId: id, mode: target ? sessionMode(target) : state.mode }, false)
+}
+
+/** 切换助手模式 (股票/基金): 优先复用该模式下最近会话; 当前空会话则直接换标签, 否则新建。 */
+export function setMode(mode: AssistantMode) {
+  if (state.sending || mode === state.mode) return
+  try { localStorage.setItem(MODE_STORAGE_KEY, mode) } catch { /* 忽略 */ }
+  const active = activeSession()
+  if (active && !active.messages.length && !active.messages.some(m => m.role === 'user')) {
+    setState({
+      mode,
+      sessions: state.sessions.map(s => (s.id === active.id ? { ...s, mode } : s)),
+    })
+    return
+  }
+  const existing = state.sessions.find(s => sessionMode(s) === mode && s.id !== active?.id && s.messages.length > 0)
+    ?? state.sessions.find(s => sessionMode(s) === mode && s.id !== active?.id)
+  if (existing) {
+    setState({ mode, activeId: existing.id }, false)
+    return
+  }
+  const session: AssistantSession = { id: uid(), title: '新对话', createdAt: Date.now(), messages: [], mode }
+  setState({ mode, sessions: [session, ...state.sessions].slice(0, MAX_SESSIONS), activeId: session.id })
 }
 
 export function deleteSession(id: string) {

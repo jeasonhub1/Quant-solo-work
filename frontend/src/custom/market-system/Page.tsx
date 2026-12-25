@@ -182,6 +182,32 @@ function BreadthChart({ h }: { h: History }) {
   return <div ref={ref} className="h-[280px] w-full" />
 }
 
+/** 5) 涨跌停 / 连板高度 / 晋级率 / 炸板率 */
+function LimitChart({ h }: { h: History }) {
+  const ref = useEchart(ch => {
+    const dates = h.dates || []
+    ch.setOption({
+      animation: false, backgroundColor: 'transparent', color: [UP, DOWN, ACCENT, '#60a5fa', '#a78bfa'],
+      legend: { top: 0, left: 4, itemWidth: 14, itemHeight: 8, textStyle: { color: MUTED, fontSize: 11 } },
+      tooltip: { ...TOOLTIP },
+      grid: [{ left: 46, right: 52, top: 28, bottom: 30 }],
+      xAxis: [{ type: 'category', data: dates, boundaryGap: true, ...AXIS }],
+      yAxis: [
+        { type: 'value', name: '家数/板', nameTextStyle: { color: MUTED, fontSize: 10 }, ...AXIS },
+        { type: 'value', name: '%', min: 0, max: 100, nameTextStyle: { color: MUTED, fontSize: 10 }, axisLabel: { color: MUTED, fontSize: 10, formatter: '{value}%' }, splitLine: { show: false }, axisLine: { lineStyle: { color: 'rgba(138,148,166,0.25)' } } },
+      ],
+      series: [
+        { name: '涨停家数', type: 'bar', yAxisIndex: 0, data: h.limit_up || [], itemStyle: { color: UP }, barMaxWidth: 6 },
+        { name: '跌停家数', type: 'bar', yAxisIndex: 0, data: (h.limit_down || []).map((v: number | null) => (v == null ? null : -v)), itemStyle: { color: DOWN }, barMaxWidth: 6 },
+        { name: '最高连板', type: 'line', yAxisIndex: 0, data: h.max_boards || [], showSymbol: false, step: 'end', lineStyle: { width: 1.5, color: ACCENT }, itemStyle: { color: ACCENT } },
+        { name: '晋级率%', type: 'line', yAxisIndex: 1, data: h.promote_rate || [], showSymbol: false, lineStyle: { width: 1.5, color: '#60a5fa' }, itemStyle: { color: '#60a5fa' } },
+        { name: '炸板率%(主板估算)', type: 'line', yAxisIndex: 1, data: h.broken_rate || [], showSymbol: false, lineStyle: { width: 1.2, type: 'dashed', color: '#a78bfa' }, itemStyle: { color: '#a78bfa' } },
+      ],
+    }, true)
+  }, [h])
+  return <div ref={ref} className="h-[260px] w-full" />
+}
+
 function SignalBadge({ tone, label }: { tone: string; label: string }) {
   return <span className={`inline-flex shrink-0 items-center rounded border px-2 py-0.5 text-[11px] font-medium ${toneCls(tone)}`}>{label}</span>
 }
@@ -287,7 +313,7 @@ export function MarketSystem() {
       { label: '站上均线占比', value: l.above_ma20_pct == null ? '—' : `${l.above_ma20_pct}%`, sub: `MA20 上方 · MA60 上方 ${l.above_ma60_pct ?? '—'}%` },
       { label: '60日新高 / 新低', value: `${l.nh60 ?? '—'} / ${l.nl60 ?? '—'}`, sub: l.nh60 + l.nl60 > 0 ? `新高占比 ${((l.nh60 / (l.nh60 + l.nl60)) * 100).toFixed(0)}%` : '' },
       { label: '成交额（20日均量比）', value: l.amount_yi == null ? '—' : `${l.amount_yi} 亿`, sub: l.amount_ratio == null ? '' : `均量比 ${l.amount_ratio} · ${l.amount_ratio >= 1.15 ? '放量' : l.amount_ratio <= 0.85 ? '缩量' : '平量'}` },
-      { label: '涨停 / 跌停', value: `${l.limit_up ?? '—'} / ${l.limit_down ?? '—'}`, sub: `连板 ${l.lianban ?? '—'} 家 · 最高 ${l.max_boards ?? '—'} 板` },
+      { label: '涨停 / 跌停', value: `${l.limit_up ?? '—'} / ${l.limit_down ?? '—'}`, sub: `连板 ${l.lianban ?? '—'} 家 · 最高 ${l.max_boards ?? '—'} 板 · 晋级率 ${l.promote_rate ?? '—'}% · 炸板率 ${l.broken_rate ?? '—'}%` },
       { label: '上证指数', value: l.index_close == null ? '—' : `${l.index_close}`, sub: `当日 ${fmtPct(l.index_pct)} · 近20日 ${fmtPct(l.index_20d)}`, cls: pctCls(l.index_pct) },
     ]
     return cards
@@ -299,7 +325,7 @@ export function MarketSystem() {
         <div>
           <h1 className="text-base font-semibold text-primary">市场交易系统</h1>
           <p className="mt-0.5 text-[11px] text-muted">
-            用本地全市场日K自算的市场内部结构仪表盘：市场宽度（涨跌家数/腾落线 ADL/站上MA20占比/新高新低）、MCL 麦克连指标、ARMS 阿姆氏指标（TRIN）、量能与涨跌停情绪，叠加东财行业/概念实时板块；所有标签为机械统计描述，不构成投资建议
+            用本地全市场日K自算的市场内部结构仪表盘：市场宽度（涨跌家数/腾落线 ADL/站上MA20占比/新高新低）、MCL 麦克连指标、ARMS 阿姆氏指标（TRIN）、量能与涨跌停情绪（含晋级率/炸板率），叠加新浪行业/概念实时板块；所有标签为机械统计描述，不构成投资建议
           </p>
         </div>
         <div className="flex items-center gap-2 text-[11px] text-secondary">
@@ -412,6 +438,10 @@ export function MarketSystem() {
               <div className="rounded-card border border-border bg-surface/40 p-2">
                 <div className="mb-1 px-1 text-[11px] text-secondary">市场宽度：上涨/下跌家数（柱）＋ 站上MA20占比（线）＋ 成交额（下格）</div>
                 <BreadthChart h={h} />
+              </div>
+              <div className="rounded-card border border-border bg-surface/40 p-2 xl:col-span-2">
+                <div className="mb-1 px-1 text-[11px] text-secondary">短线情绪：涨停/跌停家数（跌停向下画）＋ 最高连板（阶梯线）＋ 晋级率 / 炸板率（主板估算，右轴%）</div>
+                <LimitChart h={h} />
               </div>
             </div>
 

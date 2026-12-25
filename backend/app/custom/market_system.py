@@ -187,16 +187,32 @@ def _build_series() -> dict:
         .sort("date")
     )
 
-    # 涨停/跌停/连板高度（enriched 里 consecutive_limit_ups 已是板数）
+    # 涨停/跌停/连板高度/晋级率/炸板率（enriched 里 consecutive_limit_ups 已是板数）
     enr_files = sorted((data_dir / "kline_daily_enriched").glob("date=*/part.parquet"))
     lim: dict[str, dict] = {}
     if enr_files:
         e = (
             pl.scan_parquet([str(p) for p in enr_files])
-            .select(["date", "consecutive_limit_ups", "consecutive_limit_downs"])
+            .select(["symbol", "date", "raw_close", "raw_high", "consecutive_limit_ups", "consecutive_limit_downs"])
+            .sort(["symbol", "date"])
             .with_columns(
-                pl.col("consecutive_limit_ups").fill_null(0).alias("cu"),
-                pl.col("consecutive_limit_downs").fill_null(0).alias("cd"),
+                pl.col("consecutive_limit_ups").fill_null(0).cast(pl.Int32).alias("cu"),
+                pl.col("consecutive_limit_downs").fill_null(0).cast(pl.Int32).alias("cd"),
+                pl.col("consecutive_limit_ups").shift(1).over("symbol").fill_null(0).cast(pl.Int32).alias("prev_cu"),
+                pl.col("raw_close").shift(1).over("symbol").alias("prev_raw_close"),
+            )
+            .with_columns(
+                (pl.col("symbol").str.starts_with("00") | pl.col("symbol").str.starts_with("60")).alias("main_board"),
+            )
+            .with_columns(
+                pl.when(pl.col("main_board") & pl.col("prev_raw_close").is_not_null())
+                .then((pl.col("prev_raw_close") * 1.10 * 100).round() / 100)
+                .otherwise(None)
+                .alias("lim_px"),
+            )
+            .with_columns(
+                (pl.col("lim_px").is_not_null() & (pl.col("raw_high") >= pl.col("lim_px") - 0.001)
+                 & (pl.col("raw_close") < pl.col("lim_px") - 0.001) & (pl.col("cu") < 1)).fill_null(False).alias("broken"),
             )
             .group_by("date")
             .agg(
@@ -204,15 +220,26 @@ def _build_series() -> dict:
                 (pl.col("cu") >= 2).sum().alias("lianban"),
                 pl.col("cu").max().alias("max_boards"),
                 (pl.col("cd") >= 1).sum().alias("limit_down"),
+                (pl.col("main_board") & (pl.col("cu") >= 1)).sum().alias("limit_up_main"),
+                pl.col("broken").sum().alias("broken"),
+                (pl.col("prev_cu") >= 1).sum().alias("lb_base"),
+                ((pl.col("prev_cu") >= 1) & (pl.col("cu") >= 2)).sum().alias("lb_promote"),
             )
             .collect()
         )
         for r in e.iter_rows(named=True):
+            base = int(r["lb_base"] or 0)
+            prom = int(r["lb_promote"] or 0)
+            broken = int(r["broken"] or 0)
+            lim_main = int(r["limit_up_main"] or 0)
             lim[str(r["date"])] = {
                 "limit_up": int(r["limit_up"] or 0),
                 "lianban": int(r["lianban"] or 0),
                 "max_boards": int(r["max_boards"] or 0),
                 "limit_down": int(r["limit_down"] or 0),
+                "promote_rate": _r(prom / base * 100, 1) if base > 0 else None,
+                "broken_board": broken,
+                "broken_rate": _r(broken / (broken + lim_main) * 100, 1) if (broken + lim_main) > 0 else None,
             }
 
     # 指数收盘价（本地 kline_index_daily）
@@ -323,6 +350,9 @@ def _build_series() -> dict:
             "lianban": lm.get("lianban"),
             "max_boards": lm.get("max_boards"),
             "limit_down": lm.get("limit_down"),
+            "promote_rate": lm.get("promote_rate"),
+            "broken_board": lm.get("broken_board"),
+            "broken_rate": lm.get("broken_rate"),
             "mcl": mcl[i],
             "mcl_ema19": _r(ema19[i], 2),
             "mcl_ema39": _r(ema39[i], 2),
@@ -509,10 +539,22 @@ def _evaluate(rows: list[dict]) -> dict:
             "desc": "全市场成交额相对 20 日均额：≥1.15 放量、≤0.85 缩量，其余平量。",
         })
     if cur.get("limit_up") is not None:
+        pr = cur.get("promote_rate")
+        br = cur.get("broken_rate")
+        if pr is None:
+            ltone, llabel = "neutral", "情绪"
+        elif pr >= 40 and (br is None or br < 35):
+            ltone, llabel = "bull", "偏强"
+        elif pr <= 25 or (br is not None and br >= 40):
+            ltone, llabel = "bear", "偏弱"
+        else:
+            ltone, llabel = "neutral", "中性"
+        lvalue = (f"涨停 {cur.get('limit_up')} / 跌停 {cur.get('limit_down')} · 连板 {cur.get('lianban')} 家 · 最高 {cur.get('max_boards')} 板"
+                  f"｜晋级率 {pr if pr is not None else '—'}% · 炸板率(主板估算) {br if br is not None else '—'}%")
         signals.append({
-            "key": "limit", "title": "涨跌停 / 连板", "value": f"涨停 {cur.get('limit_up')} / 跌停 {cur.get('limit_down')} · 连板 {cur.get('lianban')} 家 · 最高 {cur.get('max_boards')} 板",
-            "state": "neutral", "label": "情绪", "tone": "neutral",
-            "desc": "涨停家数、连板家数与最高连板高度，反映短线情绪强弱。",
+            "key": "limit", "title": "涨跌停 / 连板 / 晋级率", "value": lvalue,
+            "state": "neutral", "label": llabel, "tone": ltone,
+            "desc": "晋级率 = 昨日涨停今日继续涨停家数 ÷ 昨日涨停今日仍交易家数（≥40% 偏强、≤25% 偏弱）；炸板率(主板估算) = 主板盘中触及涨停价但收盘未封住 ÷（炸板 + 主板涨停）（≥40% 偏弱）；配合连板家数与最高连板高度观察短线情绪。",
         })
 
     # 7) 价格与广度背离（看最近 20 个交易日）
@@ -791,7 +833,7 @@ def _overview_payload(days: int = 250) -> dict:
     # 供前端展示的当日汇总 KPI
     latest = {
         **{k: cur.get(k) for k in ("date", "up", "down", "flat", "up_ratio", "adr10", "nh60", "nl60", "above_ma20_pct", "above_ma60_pct",
-                                     "amount_yi", "amount_ratio", "limit_up", "limit_down", "lianban", "max_boards",
+                                     "amount_yi", "amount_ratio", "limit_up", "limit_down", "lianban", "max_boards", "promote_rate", "broken_board", "broken_rate",
                                      "mcl", "mcl_ema19", "mcl_ema39", "mcl_sum", "arms_raw", "arms4", "arms21", "arms55", "adl")},
         "index_close": idx_now,
         "index_pct": latest_pct,
@@ -831,6 +873,11 @@ def _overview_payload(days: int = 250) -> dict:
             "nl60": col("nl60"),
             "limit_up": col("limit_up"),
             "limit_down": col("limit_down"),
+            "lianban": col("lianban"),
+            "max_boards": col("max_boards"),
+            "promote_rate": col("promote_rate"),
+            "broken_rate": col("broken_rate"),
+            "broken_board": col("broken_board"),
         },
         "notes": s.get("notes"),
     }

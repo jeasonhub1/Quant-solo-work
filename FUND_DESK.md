@@ -172,3 +172,15 @@
 - Prompt 固定结构：技术结论（首行必须「偏强观察 / 中性观察 / 偏弱回避」三选一，与逐股分析徽标同口径）/趋势与均线/动能（MACD/RSI）/量能/关键位与情景/风险与观察点（含 T+1、涨跌停、行业大盘数据缺失）/操作参考；红线：只用给定数字、缺失写「数据缺失」、不下单不承诺收益、结尾“以上仅供参考，不构成投资建议”。
 - 结果写入 `data/stock_desk/analyses.json`（`kind:"kline_advice"`、`run_id:"kline-advice-<job>"`、`model:"dsh-kline-technical"`），因此会同时出现在页面下方「逐股分析」并带结论徽标。
 - 前端 `stock-desk/Page.tsx`：K 线面板标题栏「✦ AI 技术建议」按钮（日K/当日分时两个页签都可用），点击后每 2s 轮询（最多 4 分钟），结果卡片显示在图表上方（`MdLite` 渲染，可收起），切观察股自动清空；实测 000768 中航西飞约 31s 返回，结论「偏强观察」，已入库并在逐股分析区显示。
+
+
+## 策略情报站 StrategyRadar（2026-12-25）
+
+- 后端 `backend/app/custom/strategy_radar.py`，前缀 `/api/custom/strategy-radar`。每天 20:00 自动抓一次（`_scheduler_loop`，启动时补跑当日；`runs.json` 记录最近 30 次），也可 `POST /refresh` 手动触发（异步 job，`GET /refresh/{job_id}` 轮询）。数据存 `data/ext_data/strategy_radar/items.json`（最多保留 1200 条，按来源 id 去重，保留 starred/status/note 用户标记）。
+- 数据源（全部公开、低频限速、不绕登录/验证码）：
+  - 聚宽 JoinQuant 社区：先访问 `/view/community/list` 拿匿名会话 cookie，再拉 `/community/post/listV2?limit=20&page=1..2&cate=3&type=isNew`（偶发 data=null 自动退避重试 3 次）；过滤「互点/通知」；作者取 `user.alias`。
+  - 果仁网学习社区：`/forum/post/list?page=1..2`，只保留 知识共享/公众号文章/精华；文章链接 `https://guorn.com/forum/post/{pid}`。
+  - GitHub：`/search/repositories` 两个查询（量化策略 / A股 量化），sort=updated，仅保留近 10 天有 push 的仓库；匿名搜索限速时该源标记失败不影响另外两源，可在环境变量 `GITHUB_TOKEN` 配只读 token 解决。
+- 接口：`GET /items?source=&range=all|today|3d|7d|starred&q=&limit=` 返回条目 + 统计 + last_run；`POST /items/update {id, starred?, status?: new|adopted|ignored, note?}`。
+- 前端 `frontend/src/custom/strategy-radar/{extension.tsx,Page.tsx}`：侧栏「策略情报」`/strategy-radar`，按来源/时间/状态/关键词筛选，条目可收藏、标已采纳/忽略、恢复，标题外链原文；右上「⟳ 立即刷新」。实测首次抓取聚宽 40 + 果仁 16 + GitHub 24 = 119 条，耗时约 12 秒。
+- 定位红线：只做「思路候选」收藏与标记，不自动生成/启用策略、不自动下单；社区策略常见未计手续费/过拟合，需人工转成 TSP 策略后回测。

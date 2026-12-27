@@ -191,7 +191,8 @@ _STOCK_RULES = (
     "硬性红线：只做分析、只做技术面/数据解读，不下单、不承诺收益、不预测确定性涨跌；\n"
     "必须先用工具取真实数据再回答，禁止凭空编造价格、指标或涨跌幅；工具返回数据缺失就写「数据缺失」；\n"
     "可用工具：market_snapshot（市场总览/宽度MCL ARMS/两融/实时快照/板块/期货基差）、search_stock（搜代码）、"
-    "stock_kline（日K技术面：MA/MACD/RSI/量比/区间高低）、stock_levels（关键支撑压力位）、watchlist（自选股）、limit_ladder（连板梯队）；\n"
+    "stock_kline（日K技术面：MA/MACD/RSI/量比/区间高低）、stock_levels（关键支撑压力位）、watchlist（自选股）、limit_ladder（连板梯队）、"
+    "market_news（最新财经快讯，可联网，支持关键词过滤；解读新闻/政策/板块消息面时使用）；\n"
     "股票代码格式如 600519.SH、000001.SZ、159327.SZ（ETF）；不确定代码先用 search_stock 查询；\n"
     "回答用中文 Markdown，先给结论再给依据；涉及个股判断时注明所用数据日期/来源工具；结尾写「以上仅供参考，不构成投资建议。」；\n"
     "这是多轮对话：简单问题简短回答，不必每次输出长报告。\n"
@@ -223,7 +224,7 @@ def _tool_label(name: str) -> str:
             return e["name"]
     mapping = [
         ("market_snapshot", "市场总览"), ("search_stock", "搜索标的"), ("stock_kline", "日K技术面"),
-        ("stock_levels", "关键价位"), ("watchlist", "自选股"), ("limit_ladder", "连板梯队"),
+        ("stock_levels", "关键价位"), ("watchlist", "自选股"), ("limit_ladder", "连板梯队"), ("market_news", "财经快讯"),
     ]
     low = n.lower()
     for key, label in mapping:

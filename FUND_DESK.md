@@ -262,3 +262,9 @@
 - 修复：`fund_desk_dsh._node_exe()` 改为逐个候选实测 `node -v`，只有 ≥ v22.23 才选用；候选顺序 `DSH_NODE` → PATH → Program Files → `D:\个人理财工作台\node-runtime\node.exe`（已复制 v22.23.2 作为固定兜底）→ 沙箱自带 node。并缓存结果。
 - 诊断增强：`dsh_chat._stream_dsh` 在 dsh 无输出且 rc=0 时，把 node 路径与退出码写进错误信息，便于后续定位。
 - 验证：模拟 Explorer 的 PATH 下选中 `node-runtime\node.exe (22,23,2)`；重启后 HTTP 实测股票模式 21.9s 正常流式输出、基金模式 17.2s 正常。
+
+## 财经快讯（可联网新闻源，2026-12-27）
+
+- 后端 `backend/app/custom/news_feed.py`（自动发现）：`GET /api/custom/news-feed/sources`、`GET /api/custom/news-feed/list?source=eastmoney|sina&limit=&keyword=&important=&force=`。来源为东方财富 7×24 快讯（`np-listapi.eastmoney.com`）与新浪财经 7×24（`zhibo.sina.com.cn`），均为免费公开接口、无需 key；服务端 40s 内存缓存，源站失败时回退到上次缓存并标 `stale=true`。返回字段：`id/time/title/summary/url/important/tags`。`important` 为标题高亮色或命中政策/市场关键词（央行、降准、ETF、北向等）。
+- 前端 `frontend/src/custom/news-feed/`：左侧导航「财经快讯」（`/news-feed`），支持来源切换、关键词过滤、仅看重要、30s 自动刷新、新快讯 NEW 高亮、标题外链原文。
+- 股票模式 AI 助手 MCP（`backend/dsh_bridge/stock_bridge.py`）新增工具 `market_news(keyword, limit, source)`，并在 `dsh_chat._STOCK_RULES` 说明可用；解读消息面/政策新闻时由 AI 自行调用。

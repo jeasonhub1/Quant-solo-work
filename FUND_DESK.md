@@ -274,3 +274,11 @@
 - `frontend/src/custom/assistant/ui/AssistantDrawer.tsx`：抽屉左侧新增会话侧边栏（可折叠，偏好存 `localStorage assistant.sidebar.v1`）：顶部「＋ 新会话」按钮（按当前股票/基金模式新建空会话），下方列出历史会话（模式标签、标题、最后消息时间、提问数），点击切换加载该会话全部消息记录，hover 可删除；当前会话高亮，新消息数/空会话有标识。头部原「历史会话」下拉菜单与「新对话」按钮移除，改为折叠侧栏按钮。
 - 上下文关联：每个前端会话使用独立 `id` 作为 `session_id` 传给 `/api/custom/dsh-chat/chat`，后端 `data/ext_data/dsh_chat/sessions.json` 把该 id 映射到独立 dsh 内核会话（`--session-id`），同一会话内多轮追问共享上下文，不同会话互相隔离；切换会话时 `MessageList` 以会话 id 为 key 重挂载并重置滚动。会话列表本身沿用 localStorage + `/api/custom/assistant/sessions` 服务端同步。
 - 验证：HTTP 实测 A 会话「记一下口令是蓝鲸」→ A 追问正确答「蓝鲸」；新建 B 会话问同一问题答「不知道」，上下文隔离正常。
+
+## 快讯源补全：基金模式 AI 也接入 market_news + 游标翻页回看（2026-12-28）
+
+- 现象：用户用 AI 助手问周末（12-26/12-27）热点新闻，助手回复「当前环境没有可联网的新闻源」。排查：股票模式 MCP（`stock_bridge.py`）已有 `market_news` 且实测可调用；但**基金模式**挂载的 `fund_experts.py`（5 位专家 MCP）没有新闻工具，且东财第一页仅到当天早间，无法覆盖周末。
+- 修复 1：`news_feed.query()` 抽为可复用函数；`dsh_bridge/fund_experts.py` 每个专家 server 新增 `market_news(keyword, limit, source, pages)` 工具（子进程内直接调 `news_feed.query`，无需平台 cookie），`dsh_chat._FUND_RULES` 明确要求消息面/热点问题调用该工具、不得称无联网源。
+- 修复 2：`news_feed` 支持游标翻页：东财按上一页最后一条 `realSort` 作 `sortEnd` 向更早翻、新浪按 page 翻；`GET /list` 新增 `pages=1..5`、`limit` 上限 500，返回 `oldest_time`；缓存按 `source:pages` 分键。股票 `market_news` 工具同步加 `pages` 参数并说明可回看周末/昨夜。
+- 前端「财经快讯」页新增「加载更早快讯（第 N / 5 页）」按钮，翻页时不再误标 NEW。
+- 实测：`pages=3` 最早到 12-27 15:32；股票模式问 12-26~27 周末热点，AI 自动翻页并正确列出 3 条带时间来源的快讯；基金模式问 ETF/半导体新闻，AI 调用 `market_news` 返回东财 7×24 快讯。

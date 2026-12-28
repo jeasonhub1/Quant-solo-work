@@ -92,112 +92,179 @@ def _split_title(text: str) -> tuple[str, str]:
     return (cut[:60] + ("…" if len(cut) > 60 else "")).strip(), t[len(cut):].lstrip("。！？ ").strip()
 
 
-def _fetch_eastmoney(limit: int) -> list[dict[str, Any]]:
-    qs = urllib.parse.urlencode(
-        {
-            "client": "web",
-            "biz": "web_724",
-            "fastColumn": "102",
-            "sortEnd": "",
-            "pageSize": max(1, min(limit, 100)),
-            "req_trace": str(int(time.time() * 1000)),
-        }
-    )
-    j = _fetch_json(f"https://np-listapi.eastmoney.com/comm/web/getFastNewsList?{qs}", referer="https://kuaixun.eastmoney.com/")
-    arr = ((j or {}).get("data") or {}).get("fastNewsList") or []
+def _fetch_eastmoney(limit: int, pages: int = 1) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
-    for it in arr:
-        code = str(it.get("code") or "")
-        title = _clean(it.get("title") or "")
-        summary = _clean(it.get("summary") or "")
-        if title and summary.startswith(title):
-            summary = summary[len(title):].strip()
-        if not title:
-            title, summary = _split_title(summary)
-        if not title:
-            continue
-        try:
-            flag = int(it.get("titleColor") or 0) != 0
-        except (TypeError, ValueError):
-            flag = False
-        out.append(
+    seen: set[str] = set()
+    sort_end = ""
+    for _ in range(max(1, min(pages, 8))):
+        qs = urllib.parse.urlencode(
             {
-                "id": f"em-{code}",
-                "time": str(it.get("showTime") or ""),
-                "title": title,
-                "summary": summary,
-                "url": f"https://finance.eastmoney.com/a/{code}.html" if code else "",
-                "important": _maybe_important(title, summary, flag),
-                "tags": ["东方财富"],
+                "client": "web",
+                "biz": "web_724",
+                "fastColumn": "102",
+                "sortEnd": sort_end,
+                "pageSize": max(1, min(limit, 100)),
+                "req_trace": str(int(time.time() * 1000000)),
             }
         )
+        j = _fetch_json(f"https://np-listapi.eastmoney.com/comm/web/getFastNewsList?{qs}", referer="https://kuaixun.eastmoney.com/")
+        arr = ((j or {}).get("data") or {}).get("fastNewsList") or []
+        if not arr:
+            break
+        sort_end = str(arr[-1].get("realSort") or "")
+        for it in arr:
+            code = str(it.get("code") or "")
+            if code and code in seen:
+                continue
+            if code:
+                seen.add(code)
+            title = _clean(it.get("title") or "")
+            summary = _clean(it.get("summary") or "")
+            if title and summary.startswith(title):
+                summary = summary[len(title):].strip()
+            if not title:
+                title, summary = _split_title(summary)
+            if not title:
+                continue
+            try:
+                flag = int(it.get("titleColor") or 0) != 0
+            except (TypeError, ValueError):
+                flag = False
+            out.append(
+                {
+                    "id": f"em-{code}",
+                    "time": str(it.get("showTime") or ""),
+                    "title": title,
+                    "summary": summary,
+                    "url": f"https://finance.eastmoney.com/a/{code}.html" if code else "",
+                    "important": _maybe_important(title, summary, flag),
+                    "tags": ["东方财富"],
+                }
+            )
+        if not sort_end:
+            break
     return out
 
 
-def _fetch_sina(limit: int) -> list[dict[str, Any]]:
-    qs = urllib.parse.urlencode(
-        {
-            "page": 1,
-            "page_size": max(1, min(limit, 50)),
-            "zhibo_id": 152,
-            "tag_id": 0,
-            "dire": "f",
-            "dpc": 1,
-        }
-    )
-    j = _fetch_json(f"https://zhibo.sina.com.cn/api/zhibo/feed?{qs}", referer="https://finance.sina.com.cn/7x24/")
-    arr = (((j or {}).get("result") or {}).get("data") or {}).get("feed", {}).get("list") or []
+def _fetch_sina(limit: int, pages: int = 1) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
-    for it in arr:
-        raw = _clean(it.get("rich_text") or "")
-        title, summary = _split_title(raw)
-        if not title:
-            continue
-        url = str(it.get("docurl") or "")
-        if not url:
-            try:
-                ext = json.loads(it.get("ext") or "{}")
-                url = str(ext.get("docurl") or "")
-            except Exception:  # noqa: BLE001
-                url = ""
-        tags = [str(t.get("name")) for t in (it.get("tag") or []) if isinstance(t, dict) and t.get("name")]
-        out.append(
+    seen: set[str] = set()
+    for page in range(1, max(1, min(pages, 8)) + 1):
+        qs = urllib.parse.urlencode(
             {
-                "id": f"sn-{it.get('id') or ''}",
-                "time": str(it.get("create_time") or ""),
-                "title": title,
-                "summary": summary,
-                "url": url,
-                "important": _maybe_important(title, summary),
-                "tags": tags or ["新浪财经"],
+                "page": page,
+                "page_size": max(1, min(limit, 50)),
+                "zhibo_id": 152,
+                "tag_id": 0,
+                "dire": "f",
+                "dpc": 1,
             }
         )
+        j = _fetch_json(f"https://zhibo.sina.com.cn/api/zhibo/feed?{qs}", referer="https://finance.sina.com.cn/7x24/")
+        arr = (((j or {}).get("result") or {}).get("data") or {}).get("feed", {}).get("list") or []
+        if not arr:
+            break
+        for it in arr:
+            nid = str(it.get("id") or "")
+            if nid and nid in seen:
+                continue
+            if nid:
+                seen.add(nid)
+            raw = _clean(it.get("rich_text") or "")
+            title, summary = _split_title(raw)
+            if not title:
+                continue
+            url = str(it.get("docurl") or "")
+            if not url:
+                try:
+                    ext = json.loads(it.get("ext") or "{}")
+                    url = str(ext.get("docurl") or "")
+                except Exception:  # noqa: BLE001
+                    url = ""
+            tags = [str(t.get("name")) for t in (it.get("tag") or []) if isinstance(t, dict) and t.get("name")]
+            out.append(
+                {
+                    "id": f"sn-{nid}",
+                    "time": str(it.get("create_time") or ""),
+                    "title": title,
+                    "summary": summary,
+                    "url": url,
+                    "important": _maybe_important(title, summary),
+                    "tags": tags or ["新浪财经"],
+                }
+            )
     return out
 
 
 _FETCHERS = {"eastmoney": _fetch_eastmoney, "sina": _fetch_sina}
 
 
-def _get_items(source: str, limit: int, force: bool = False) -> dict[str, Any]:
+def _get_items(source: str, limit: int, force: bool = False, pages: int = 1) -> dict[str, Any]:
     now = time.time()
+    key = f"{source}:{max(1, min(pages, 8))}"
     with _LOCK:
-        c = _CACHE.get(source)
+        c = _CACHE.get(key)
         if c and not force and now - float(c.get("ts") or 0) < _TTL_S and len(c.get("items") or []) >= limit:
             return {"items": list(c["items"]), "ts": c["ts"], "cached": True, "stale": False}
     fn = _FETCHERS.get(source)
     if fn is None:
         raise ValueError(f"未知来源: {source}")
     try:
-        items = fn(limit)
+        items = fn(limit, pages)
         with _LOCK:
-            _CACHE[source] = {"ts": now, "items": items}
+            _CACHE[key] = {"ts": now, "items": items}
         return {"items": items, "ts": now, "cached": False, "stale": False}
     except Exception:
         with _LOCK:
-            c = _CACHE.get(source)
+            c = _CACHE.get(key)
             if c and c.get("items"):
                 return {"items": list(c["items"]), "ts": float(c.get("ts") or 0), "cached": True, "stale": True}
         raise
+
+
+def query(
+    source: str = "eastmoney",
+    limit: int = 60,
+    keyword: str = "",
+    important: bool = False,
+    force: bool = False,
+    pages: int = 1,
+) -> dict[str, Any]:
+    """核心查询：返回 {source, source_name, updated_at, cached, stale, count, items}。
+
+    pages > 1 时用游标翻页向更早时间回溯（东方财富每页 100 条、新浪每页 50 条），
+    可用于回看周末/昨夜等近期但不在第一页的新闻。
+    """
+    src = source if source in _FETCHERS else "eastmoney"
+    pg = max(1, min(int(pages or 1), 5))
+    base = 100 if src == "eastmoney" else 50
+    pool = base * pg
+    got = _get_items(src, pool, force=force, pages=pg)
+    items = got["items"]
+    kw = (keyword or "").strip().lower()
+    if kw:
+        items = [
+            x for x in items
+            if kw in (x.get("title") or "").lower()
+            or kw in (x.get("summary") or "").lower()
+            or any(kw in str(t).lower() for t in (x.get("tags") or []))
+        ]
+    if important:
+        items = [x for x in items if x.get("important")]
+    items = items[: max(1, min(int(limit or 60), 500))]
+    return {
+        "ok": True,
+        "source": src,
+        "source_name": next((s["name"] for s in SOURCES if s["id"] == src), src),
+        "updated_at": datetime.fromtimestamp(got["ts"]).strftime("%Y-%m-%d %H:%M:%S"),
+        "cached": got["cached"],
+        "stale": got["stale"],
+        "pages": pg,
+        "oldest_time": items[-1]["time"] if items else "",
+        "count": len(items),
+        "items": items,
+        "disclaimer": "快讯来自公开财经媒体，仅作信息展示，不构成投资建议。",
+    }
 
 
 @router.get("/sources")
@@ -208,39 +275,14 @@ def sources() -> JSONResponse:
 @router.get("/list")
 def list_news(
     source: str = Query("eastmoney"),
-    limit: int = Query(60, ge=1, le=100),
+    limit: int = Query(60, ge=1, le=500),
     keyword: str = Query("", max_length=40),
     important: int = Query(0),
     force: int = Query(0),
+    pages: int = Query(1, ge=1, le=5),
 ) -> JSONResponse:
-    src = source if source in _FETCHERS else "eastmoney"
     try:
-        got = _get_items(src, 100 if src == "eastmoney" else 50, force=bool(force))
-        items = got["items"]
-        kw = keyword.strip().lower()
-        if kw:
-            items = [
-                x for x in items
-                if kw in (x.get("title") or "").lower()
-                or kw in (x.get("summary") or "").lower()
-                or any(kw in str(t).lower() for t in (x.get("tags") or []))
-            ]
-        if important:
-            items = [x for x in items if x.get("important")]
-        items = items[:limit]
-        return JSONResponse(
-            {
-                "ok": True,
-                "source": src,
-                "source_name": next((s["name"] for s in SOURCES if s["id"] == src), src),
-                "updated_at": datetime.fromtimestamp(got["ts"]).strftime("%Y-%m-%d %H:%M:%S"),
-                "cached": got["cached"],
-                "stale": got["stale"],
-                "count": len(items),
-                "items": items,
-                "disclaimer": "快讯来自公开财经媒体，仅作信息展示，不构成投资建议。",
-            }
-        )
+        return JSONResponse(query(source=source, limit=limit, keyword=keyword, important=bool(important), force=bool(force), pages=pages))
     except Exception as e:  # noqa: BLE001
         return JSONResponse({"ok": False, "error": f"{type(e).__name__}: {str(e)[:200]}", "items": []}, status_code=502)
 

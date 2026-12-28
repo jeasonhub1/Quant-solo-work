@@ -494,6 +494,38 @@ def build_server(expert_id: str) -> MCPServer:
             ensure_ascii=False,
         )
 
+    @server.tool(
+        name="market_news",
+        description=(
+            "获取最新财经快讯（可联网新闻源：东方财富 7×24 / 新浪财经 7×24，免费公开接口）。"
+            "可传 keyword 按关键词过滤（如 ETF、央行、半导体、政策），limit 默认 30 条（最大 500），"
+            "source 可选 eastmoney（默认）/ sina；要回看周末/昨夜等更早新闻把 pages 调到 2-5（东财每页100条、新浪每页50条游标翻页），"
+            "结果 oldest_time 为本次取到的最早时间。返回时间、标题、摘要、链接、是否重要，"
+            "用于解读消息面/热点新闻/政策；数据缺失时如实说明，不要编造。"
+        ),
+    )
+    def market_news(keyword: str = "", limit: int = 30, source: str = "eastmoney", pages: int = 1) -> str:
+        try:
+            be = Path(__file__).resolve().parents[1]
+            if str(be) not in sys.path:
+                sys.path.insert(0, str(be))
+            from app.custom import news_feed as NF
+
+            j = NF.query(
+                source=source or "eastmoney",
+                limit=max(1, min(int(limit or 30), 500)),
+                keyword=keyword or "",
+                pages=max(1, min(int(pages or 1), 5)),
+            )
+            out = {k: j.get(k) for k in ("ok", "source_name", "updated_at", "oldest_time", "count")}
+            out["items"] = [
+                {k: x.get(k) for k in ("time", "title", "summary", "url", "important", "tags")}
+                for x in (j.get("items") or [])
+            ]
+            return json.dumps(out, ensure_ascii=False, default=str)[:14000]
+        except Exception as ex:  # noqa: BLE001
+            return json.dumps({"ok": False, "error": f"{type(ex).__name__}: {str(ex)[:200]}"}, ensure_ascii=False)
+
     return server
 
 

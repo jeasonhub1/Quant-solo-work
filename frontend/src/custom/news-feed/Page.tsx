@@ -20,6 +20,7 @@ interface ListResp {
   cached: boolean
   stale: boolean
   count: number
+  oldest_time?: string
   items: NewsItem[]
   disclaimer?: string
   error?: string
@@ -56,6 +57,7 @@ export function NewsFeed() {
   const [kwInput, setKwInput] = useState('')
   const [onlyImportant, setOnlyImportant] = useState(false)
   const [auto, setAuto] = useState(true)
+  const [pages, setPages] = useState(1)
   const [loading, setLoading] = useState(false)
   const [err, setErr] = useState('')
   const [newIds, setNewIds] = useState<Set<string>>(new Set())
@@ -68,14 +70,16 @@ export function NewsFeed() {
     setLoading(true)
     setErr('')
     try {
-      const qs = new URLSearchParams({ source, limit: '80', important: onlyImportant ? '1' : '0', force: force ? '1' : '0' })
+      const qs = new URLSearchParams({ source, limit: String(80 * pages), pages: String(pages), important: onlyImportant ? '1' : '0', force: force ? '1' : '0' })
       if (keyword.trim()) qs.set('keyword', keyword.trim())
       const j = await req<ListResp>(`/list?${qs.toString()}`)
       if (seq !== seqRef.current) return
       const next = j.items || []
-      if (!firstLoadRef.current) {
+      if (!firstLoadRef.current && pages === 1) {
         const fresh = next.filter(x => !seenRef.current.has(x.id)).map(x => x.id)
         setNewIds(new Set(fresh))
+      } else if (pages > 1) {
+        setNewIds(new Set())
       }
       firstLoadRef.current = false
       next.forEach(x => seenRef.current.add(x.id))
@@ -87,7 +91,7 @@ export function NewsFeed() {
     } finally {
       if (seq === seqRef.current) setLoading(false)
     }
-  }, [source, keyword, onlyImportant])
+  }, [source, keyword, onlyImportant, pages])
 
   useEffect(() => {
     req<{ items: SourceInfo[] }>('/sources').then(j => setSources(j.items || [])).catch(() => {})
@@ -107,6 +111,7 @@ export function NewsFeed() {
     seenRef.current = new Set()
     setNewIds(new Set())
     setItems([])
+    setPages(1)
     setSource(id)
   }
 
@@ -220,6 +225,22 @@ export function NewsFeed() {
                 </div>
               </div>
             ))}
+          </div>
+        )}
+        {items.length > 0 && (
+          <div className="flex justify-center py-4">
+            {pages < 5 ? (
+              <button
+                type="button"
+                onClick={() => setPages(p => Math.min(5, p + 1))}
+                disabled={loading}
+                className="rounded-btn border border-border px-4 py-1.5 text-xs text-secondary transition-colors hover:border-accent/40 hover:text-foreground disabled:opacity-50"
+              >
+                {loading ? '加载中…' : `加载更早快讯（第 ${pages} / 5 页）`}
+              </button>
+            ) : (
+              <span className="text-[11px] text-muted">已回看到最早一页（第 5 页）</span>
+            )}
           </div>
         )}
       </div>

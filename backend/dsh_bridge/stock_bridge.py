@@ -239,16 +239,21 @@ def build_server() -> MCPServer:
     def limit_ladder() -> str:
         return _trim(_get("/api/screener/limit-ladder"), 8000)
 
-    @server.tool(name="market_news", description="获取最新财经快讯（可联网新闻源：东方财富 7×24 / 新浪财经 7×24）。可传 keyword 按关键词过滤（如 ETF、央行、半导体），limit 默认 30 条。每条返回时间、标题、摘要、链接，important=是否重要快讯。")
-    def market_news(keyword: str = "", limit: int = 30, source: str = "eastmoney") -> str:
+    @server.tool(name="market_news", description="获取最新财经快讯（可联网新闻源：东方财富 7×24 / 新浪财经 7×24）。可传 keyword 按关键词过滤（如 ETF、央行、半导体），limit 默认 30 条（最大 500）。要回看更早新闻（如周末、昨夜）把 pages 调到 2-5：东方财富每页 100 条、新浪每页 50 条，用游标向更早时间翻页。每条返回时间、标题、摘要、链接，important=是否重要快讯；结果里的 oldest_time 是本次取到的最早一条时间，判断是否覆盖目标日期。")
+    def market_news(keyword: str = "", limit: int = 30, source: str = "eastmoney", pages: int = 1) -> str:
         j = _get(
             "/api/custom/news-feed/list",
-            {"source": source or "eastmoney", "limit": max(1, min(int(limit or 30), 60)), "keyword": (keyword or "").strip()},
-            timeout=25.0,
+            {
+                "source": source or "eastmoney",
+                "limit": max(1, min(int(limit or 30), 500)),
+                "keyword": (keyword or "").strip(),
+                "pages": max(1, min(int(pages or 1), 5)),
+            },
+            timeout=30.0,
         )
         if isinstance(j, dict) and j.get("ok"):
             items = [{k: x.get(k) for k in ("time", "title", "summary", "url", "important", "tags")} for x in (j.get("items") or [])]
-            return _truncate_json({"ok": True, "source_name": j.get("source_name"), "updated_at": j.get("updated_at"), "count": len(items), "items": items}, 12000)
+            return _truncate_json({"ok": True, "source_name": j.get("source_name"), "updated_at": j.get("updated_at"), "oldest_time": j.get("oldest_time"), "count": len(items), "items": items}, 16000)
         return _trim(j, 4000)
 
     return server

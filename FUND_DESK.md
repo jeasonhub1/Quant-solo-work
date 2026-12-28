@@ -282,3 +282,14 @@
 - 修复 2：`news_feed` 支持游标翻页：东财按上一页最后一条 `realSort` 作 `sortEnd` 向更早翻、新浪按 page 翻；`GET /list` 新增 `pages=1..5`、`limit` 上限 500，返回 `oldest_time`；缓存按 `source:pages` 分键。股票 `market_news` 工具同步加 `pages` 参数并说明可回看周末/昨夜。
 - 前端「财经快讯」页新增「加载更早快讯（第 N / 5 页）」按钮，翻页时不再误标 NEW。
 - 实测：`pages=3` 最早到 12-27 15:32；股票模式问 12-26~27 周末热点，AI 自动翻页并正确列出 3 条带时间来源的快讯；基金模式问 ETF/半导体新闻，AI 调用 `market_news` 返回东财 7×24 快讯。
+
+## 免费实时行情插件 free_quote（腾讯 qt.gtimg.cn，2026-12-28）
+
+- 新增内置数据源插件 `backend/app/plugins/free_quote/`（`plugin.yaml` + `provider.py`，`runtime: none`，无需 Key，仅声明 `realtime` 数据集），符合 `docs/plugin-development.md` 的 Provider 契约：
+  - `get_realtime()`：A 股全市场快照。标的清单读本地 `data/instruments/instruments.parquet`（~5934 只，含北交所；缺失时兜底东财代码表，12h 缓存），按每批 ≤900 只并发 7 线程请求 `https://qt.gtimg.cn/q=`（1000 只会报 414），实测 5929 条 / 约 8-10s；任一最终失败整轮软失败返回 `[]`。
+  - `get_realtime_indices(symbols)`：指数按码补拉（核心 4 只 + 基准指数含北证50 + 监控指数），失败返回 `None` 保留上轮缓存。
+  - `get_realtime_symbols(symbols, asset_type)`：ETF / 自选 / 详情按码补拉。
+  - `test_dataset('realtime', symbols)`：设置页「试拉」返回 rows/columns/preview。
+  - 口径：GBK 文本 `~` 分隔解析，涨跌幅/换手率 `/100` 为小数制，成交量已是手，成交额 万元→元，振幅置 `None` 交 enriched 计算，行情时间戳取腾讯 `f[30]`（北京时间→ms）。
+- 接入与验证：`POST /api/settings/data-sources/reload` 已注册 `free_quote`（available=true）；`POST /api/settings/data-sources/test` 试拉 600519.SH/510300.SH/000001.SH 正常；`PUT /api/settings/preferences/data-providers {"realtime_data_provider":"free_quote"}` 已把实时行情能力路由切到该插件；轮询间隔调为 15s；`POST /api/intraday/refresh` 实测 `mode=full_market, symbol_count=5929, index_symbol_count=9`，耗时约 8.5s。
+- 注意：全局「实时行情」开关（`preferences/realtime-quotes`）目前仍为关闭——平台的历史完整性门禁拦下开启（本地日K 缺失 2026-12-25 股票/指数分区，tickflow 无付费 Key 拉不到），与本插件无关；修复日K数据后即可正常开启后台自动轮询。

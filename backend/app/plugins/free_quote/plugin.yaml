@@ -1,0 +1,16 @@
+# 腾讯免费行情 — qt.gtimg.cn 公开实时行情接口（无需 Key）
+# 纯 HTTP, 零额外依赖 (runtime: none)。
+# 声明 realtime 后接管全市场实时轮询:
+#   - 股票全市场: 标的清单读本地 instruments 维表, 腾讯批量快照 (每批 <=900 只)
+#   - 指数: get_realtime_indices 按码补拉
+#   - ETF/自选: get_realtime_symbols 按码补拉
+# 建议把实时轮询间隔调到 15-30s。
+
+name: free_quote
+display_name: "腾讯免费行情"
+runtime: none
+entry: app.plugins.free_quote.provider:FreeQuoteProvider
+check: app.plugins.free_quote.provider:availability
+datasets: [realtime]
+description: "腾讯 qt.gtimg.cn 免费实时行情。覆盖 A 股全市场快照, 并支持指数与 ETF 按码补拉; 不含日K/分钟/财务等历史数据集。"
+homepage: "https://qt.gtimg.cn"

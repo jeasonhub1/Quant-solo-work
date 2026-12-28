@@ -307,3 +307,15 @@
 - 根因：`backend/app/custom/market_system.py::_build_series` 用 `pl.scan_parquet([文件列表])` 直接扫多个分区，历史分区 8/15 列、当日实时分区多出 `quote_ts` 列，Polars 默认不会忽略额外列（与 DuckDB 视图问题同源）。
 - 修复：三处扫描改用平台公共兼容函数 `app.parquet.scan_daily_parquet` / `scan_enriched_parquet`（内置 `missing_columns="insert"`、`extra_columns="ignore"` 与固定 schema）；`backend/app/extensions/market_access.py` 的日K量能回退路径同样改用 `scan_daily_parquet`。
 - 验证：重启后 `/api/custom/market-system/overview?days=250` 返回 200，`data_latest=2026-12-28`、五维温度 -5.5「弱势」，日志无 schema 报错；实时轮询每 15s 正常（5929 只 + 9 指数）。
+
+## 新增：场内基金盯盘 + 场外基金策略推荐（2026-12-28）
+
+- 新增后端扩展 `backend/app/custom/fund_playbook.py`（前缀 `/api/custom/fund-playbook`）：
+  - `GET /exchange`：场内 ETF/LOF 观察池（默认 13 只覆盖六篮子，可增删），腾讯实时行情 + 东财/腾讯/新浪日K，计算 MA5/10/20/60、RSI14、MACD、ATR14、20/60 日高低点，并给出三套卖出方案：分批止盈（到价就卖）、移动止盈（右侧趋势）、破位防守（止损/减仓）；填了成本价还会显示浮盈，贴第一止盈位/防守位时给出提醒。
+  - `POST /exchange/add`、`POST /exchange/remove`：增删场内观察池（代码 + 可选成本价），存 `data/fund_desk/exchange_watch.json`；基金工作台自选里的场内基金会自动并入。
+  - `GET /otc-strategies`：6 条场外基金策略推荐（六篮子阈值再平衡、债基底仓、宽基/红利估值定投、黄金/美股 QDII 分批配置、主题卫星仓止盈止损、场外不适合网格避坑），并结合当前六篮子实际占比/偏离给出适配度；仅介绍与规则模板，不自动写入「我的策略」、不自动调仓。
+- 新增前端页面 `frontend/src/custom/fund-exchange/`（路由 `/fund-exchange`，导航「场内基金」，order 6）：
+  - 「只看场内基金」页签：场内列表 + 选中基金的技术指标与三套卖出方案卡片 + 成本价保存/移除；
+  - 「场外基金策略推荐」页签：当前六篮子占比/偏离卡片 + 策略卡片（含执行规则、参数、注意事项）+ 场外交易规则要点。
+- 基金工作台「我的自选基金」表头增加「全部 / 只看场内 / 只看场外」筛选（默认全部）。
+- 验证：前端 `npm run build` 通过，重启后 `/api/custom/fund-playbook/exchange` 200（13 只、每只 3 套方案）、`/otc-strategies` 200（6 条策略、6 个篮子）、增删接口与非法代码 400 正常，`/fund-desk` 自选接口不受影响。

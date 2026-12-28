@@ -193,6 +193,7 @@ export function FundDesk() {
   const [notice, setNotice] = useState('')
 
   const [activeCode, setActiveCode] = useState<string | null>(null)
+  const [typeFilter, setTypeFilter] = useState<'all' | 'etf' | 'otc'>('all')
   const [history, setHistory] = useState<NavPoint[]>([])
   const [histMeta, setHistMeta] = useState('')
   const [range, setRange] = useState(90)
@@ -610,6 +611,7 @@ export function FundDesk() {
 
   const activeFund = useMemo(() => funds.find(f => f.code === activeCode) || null, [funds, activeCode])
   const visibleHistory = useMemo(() => history.slice(-range), [history, range])
+  const shownFunds = useMemo(() => funds.filter(f => typeFilter === 'all' || (typeFilter === 'etf' ? f.category === 'etf' : f.category !== 'etf')), [funds, typeFilter])
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
@@ -713,9 +715,16 @@ export function FundDesk() {
           <div className="space-y-3">
             {/* 自选基金 */}
             <section className="rounded-card border border-border bg-surface">
-              <div className="flex items-center justify-between border-b border-border px-4 py-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2.5">
                 <h2 className="text-sm font-semibold">我的自选基金 <span className="ml-1 text-[11px] font-normal text-muted">{funds.length ? `（${funds.length} 只${summary?.watch_count ? ` · 观察仓 ${summary.watch_count} 只` : ''}）` : ''}</span></h2>
-                <span className="text-[11px] text-muted">场外按最新净值 · 场内 ETF/LOF 按实时现价 · 当日盈亏「估」= 按映射场内 ETF 涨跌估算，待净值公布后为准</span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="inline-flex overflow-hidden rounded-btn border border-border">
+                    {([['all', '全部'], ['etf', '只看场内'], ['otc', '只看场外']] as const).map(([k, l]) => (
+                      <button key={k} onClick={() => setTypeFilter(k)} className={cn('px-2 py-1 text-[11px]', typeFilter === k ? 'bg-accent text-white' : 'text-secondary hover:bg-elevated')}>{l}</button>
+                    ))}
+                  </div>
+                  <span className="text-[11px] text-muted">场外按最新净值 · 场内 ETF/LOF 按实时现价 · 当日盈亏「估」= 按映射场内 ETF 涨跌估算，待净值公布后为准</span>
+                </div>
               </div>
               <div className="overflow-auto">
                 <table className="w-full text-xs">
@@ -738,10 +747,10 @@ export function FundDesk() {
                     </tr>
                   </thead>
                   <tbody>
-                    {funds.length === 0 && (
-                      <tr><td colSpan={14} className="px-3 py-8 text-center text-muted">还没有关注的基金，在下方输入代码或名称添加第一只。</td></tr>
+                    {shownFunds.length === 0 && (
+                      <tr><td colSpan={14} className="px-3 py-8 text-center text-muted">{funds.length === 0 ? '还没有关注的基金，在下方输入代码或名称添加第一只。' : (typeFilter === 'etf' ? '自选里暂无场内基金：可在顶部「场内基金」页查看/添加场内 ETF/LOF 观察池。' : '当前筛选下没有基金。')}</td></tr>
                     )}
-                    {funds.map(f => {
+                    {shownFunds.map(f => {
                       const pctDay = f.category === 'etf' && f.price_pct != null ? f.price_pct : (f.est_pct ?? f.nav_pct)
                       const tag = f.price_src === '场内现价' ? '现价' : (f.est_nav ? '估算' : '净值')
                       return (

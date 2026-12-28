@@ -293,3 +293,10 @@
   - 口径：GBK 文本 `~` 分隔解析，涨跌幅/换手率 `/100` 为小数制，成交量已是手，成交额 万元→元，振幅置 `None` 交 enriched 计算，行情时间戳取腾讯 `f[30]`（北京时间→ms）。
 - 接入与验证：`POST /api/settings/data-sources/reload` 已注册 `free_quote`（available=true）；`POST /api/settings/data-sources/test` 试拉 600519.SH/510300.SH/000001.SH 正常；`PUT /api/settings/preferences/data-providers {"realtime_data_provider":"free_quote"}` 已把实时行情能力路由切到该插件；轮询间隔调为 15s；`POST /api/intraday/refresh` 实测 `mode=full_market, symbol_count=5929, index_symbol_count=9`，耗时约 8.5s。
 - 注意：全局「实时行情」开关（`preferences/realtime-quotes`）此前被平台的历史完整性门禁拦下（本地日K 缺失 2026-12-25 股票/指数分区，tickflow 无付费 Key 拉不到）。2026-12-28 已用腾讯免费日K接口（`web.ifzq.gtimg.cn/appstock/app/newfqkline/get`，字段 [日期,开,收,高,低,量(手),{},振幅,额(万元)]，已与本地 12-24 数据逐项核对）回补 `kline_daily` 5577 只、`kline_index_daily` 594 只的 2026-12-25 分区，并调用 `run_pipeline(new_dates_only=True)` 补算 `kline_daily_enriched` 5577 行、按既有口径写入 `kline_index_enriched` 594 行；完整性扫描 issues 为空后，`PUT /api/settings/preferences/realtime-quotes {"realtime_quotes_enabled":true}` 开启成功，后台每 15s 用 free_quote 自动轮询（日志：5929 只股票 + 9 只指数，单轮约 6-10s）。
+
+## 修复：实时落盘 quote_ts 列触发 DuckDB 视图 schema 报错（2026-12-28）
+
+- 现象：`extra column in file outside of expected schema: quote_ts ... File containing extra column: data/kline_daily/date=2026-12-28/part.parquet`。
+- 根因：盘中实时落盘（`flush_live_daily_asset` / `persist_live_enriched_asset`）会为当日 `kline_daily`、`kline_index_daily`、`kline_index_enriched` 分区写入历史分区没有的 `quote_ts` 列；DuckDB 视图 `read_parquet(glob, union_by_name=true)` 的 schema 在创建时固定，运行中新出现的列会让查询报 extra column。
+- 修复：`QuoteService._flush_pending_to_disk()` 在一轮实时分区（日K + enriched）全部落盘后，调用 `repo.rebuild_views()` 重建全部 DuckDB 视图及 unified 视图；按交易日记录 `_live_view_rebuild_day`，每天只做一次，失败下轮重试。
+- 验证：重启后启动日志出现「盘中实时分区落盘后已重建 DuckDB 视图: 2026-12-28」，`/api/kline/daily?symbol=600519.SH`、指数日K、`/api/data/status` 均 200，不再有 schema 报错；实时轮询继续每 15s 运行。

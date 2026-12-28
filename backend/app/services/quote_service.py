@@ -334,6 +334,11 @@ class QuoteService:
         self._pause_depth = 0
         self._pending_live_writes: dict[tuple[date, str, bool], tuple[pl.DataFrame, bool]] = {}
         self._last_disk_flush_at: float | None = None
+        # 实时落盘会为当日 kline_daily / kline_index_daily / kline_index_enriched 增加
+        # quote_ts 列 (历史分区无此列)。DuckDB 视图的 union_by_name 模式在创建时固定,
+        # 新当日分区落盘后必须重建视图, 否则查询报 "extra column in file outside of
+        # expected schema: quote_ts"。记录已重建视图的交易日, 每天首次完整落盘后重建一次。
+        self._live_view_rebuild_day: date | None = None
         self._interval = self.DEFAULT_INTERVAL
         self._thread: threading.Thread | None = None
         self._repo = None          # 延迟注入, 避免循环导入
@@ -1251,6 +1256,7 @@ class QuoteService:
         if not force and self._last_disk_flush_at is not None and now - self._last_disk_flush_at < _DISK_FLUSH_INTERVAL_S:
             return False
         self._last_disk_flush_at = now
+        written_days: set[date] = set()
         for key in sorted(self._pending_live_writes):
             day, asset, enriched = key
             if enriched and (day, asset, False) in self._pending_live_writes:
@@ -1269,6 +1275,19 @@ class QuoteService:
                 logger.warning("盘中 %s %s %s 写盘失败，将重试", day, asset, "指标" if enriched else "日K", exc_info=True)
             else:
                 del self._pending_live_writes[key]
+                written_days.add(day)
+        # 当日实时分区 (含 quote_ts) 全部落盘后重建 DuckDB 视图, 让 union_by_name
+        # 视图纳入新列; 每天只做一次, 失败留待下一轮重试。
+        if written_days and not self._pending_live_writes and self._repo is not None:
+            last_day = max(written_days)
+            if self._live_view_rebuild_day != last_day:
+                try:
+                    self._repo.rebuild_views()
+                except Exception:
+                    logger.warning("盘中落盘后重建 DuckDB 视图失败，将重试", exc_info=True)
+                else:
+                    self._live_view_rebuild_day = last_day
+                    logger.info("盘中实时分区落盘后已重建 DuckDB 视图: %s", last_day)
         return not self._pending_live_writes
 
     # ================================================================

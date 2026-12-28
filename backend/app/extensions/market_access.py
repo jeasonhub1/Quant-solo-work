@@ -10,6 +10,8 @@ from typing import Any
 
 import polars as pl
 
+from app.parquet import scan_daily_parquet
+
 logger = logging.getLogger(__name__)
 
 
@@ -137,7 +139,7 @@ class CoreMarketAccess:
         if not parquet_files:
             return {}
         try:
-            lf = pl.scan_parquet([str(p) for p in parquet_files])
+            lf = scan_daily_parquet([str(p) for p in parquet_files])
             df = (
                 lf.select(["symbol", "date", "volume"])
                 .with_columns(

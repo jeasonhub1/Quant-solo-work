@@ -300,3 +300,10 @@
 - 根因：盘中实时落盘（`flush_live_daily_asset` / `persist_live_enriched_asset`）会为当日 `kline_daily`、`kline_index_daily`、`kline_index_enriched` 分区写入历史分区没有的 `quote_ts` 列；DuckDB 视图 `read_parquet(glob, union_by_name=true)` 的 schema 在创建时固定，运行中新出现的列会让查询报 extra column。
 - 修复：`QuoteService._flush_pending_to_disk()` 在一轮实时分区（日K + enriched）全部落盘后，调用 `repo.rebuild_views()` 重建全部 DuckDB 视图及 unified 视图；按交易日记录 `_live_view_rebuild_day`，每天只做一次，失败下轮重试。
 - 验证：重启后启动日志出现「盘中实时分区落盘后已重建 DuckDB 视图: 2026-12-28」，`/api/kline/daily?symbol=600519.SH`、指数日K、`/api/data/status` 均 200，不再有 schema 报错；实时轮询继续每 15s 运行。
+
+## 修复：市场交易系统（MCL/ARMS/广度）读取当日分区报 quote_ts 额外列（2026-12-28）
+
+- 现象：市场交易系统 `/api/custom/market-system/overview` 报 `extra column in file outside of expected schema: quote_ts`。
+- 根因：`backend/app/custom/market_system.py::_build_series` 用 `pl.scan_parquet([文件列表])` 直接扫多个分区，历史分区 8/15 列、当日实时分区多出 `quote_ts` 列，Polars 默认不会忽略额外列（与 DuckDB 视图问题同源）。
+- 修复：三处扫描改用平台公共兼容函数 `app.parquet.scan_daily_parquet` / `scan_enriched_parquet`（内置 `missing_columns="insert"`、`extra_columns="ignore"` 与固定 schema）；`backend/app/extensions/market_access.py` 的日K量能回退路径同样改用 `scan_daily_parquet`。
+- 验证：重启后 `/api/custom/market-system/overview?days=250` 返回 200，`data_latest=2026-12-28`、五维温度 -5.5「弱势」，日志无 schema 报错；实时轮询每 15s 正常（5929 只 + 9 指数）。

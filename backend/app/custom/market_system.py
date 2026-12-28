@@ -41,6 +41,7 @@ from fastapi import APIRouter, Query
 from fastapi.responses import JSONResponse
 
 from app.custom import market_data
+from app.parquet import scan_daily_parquet, scan_enriched_parquet
 from app.extensions import BACKEND_EXTENSION_API_VERSION, BackendExtensionRegistrar, ExtensionContext
 
 EXTENSION_ID = "market-system.workbench"
@@ -153,7 +154,7 @@ def _build_series() -> dict:
     daily_files = sorted((data_dir / "kline_daily").glob("date=*/part.parquet"))
     if not daily_files:
         raise RuntimeError("本地没有 kline_daily 数据")
-    lf = pl.scan_parquet([str(p) for p in daily_files])
+    lf = scan_daily_parquet([str(p) for p in daily_files])
     df = (
         lf.select(["symbol", "date", "high", "low", "close", "volume", "amount"])
         .sort(["symbol", "date"])
@@ -192,7 +193,7 @@ def _build_series() -> dict:
     lim: dict[str, dict] = {}
     if enr_files:
         e = (
-            pl.scan_parquet([str(p) for p in enr_files])
+            scan_enriched_parquet([str(p) for p in enr_files])
             .select(["symbol", "date", "raw_close", "raw_high", "consecutive_limit_ups", "consecutive_limit_downs"])
             .sort(["symbol", "date"])
             .with_columns(
@@ -247,7 +248,7 @@ def _build_series() -> dict:
     idx_close: dict[str, dict[str, float]] = {}
     if idx_files:
         idx_df = (
-            pl.scan_parquet([str(p) for p in idx_files])
+            scan_daily_parquet([str(p) for p in idx_files])
             .filter(pl.col("symbol").is_in([s for s, _ in _INDEX_SYMBOLS]))
             .select(["symbol", "date", "close"])
             .collect()

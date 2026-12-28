@@ -16,7 +16,9 @@ import {
   Bot,
   Database,
   FlaskConical,
-  History,
+  MessageSquare,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
   Puzzle,
   SendHorizontal,
@@ -59,7 +61,16 @@ import './AssistantDrawer.css'
 const EASE_SMOOTH: [number, number, number, number] = [0.16, 1, 0.3, 1]
 
 const WIDTH_STORAGE_KEY = 'assistant.width.v2'
+const SIDEBAR_STORAGE_KEY = 'assistant.sidebar.v1'
 const MIN_WIDTH = 480
+
+function loadSidebarOpen(): boolean {
+  try { return localStorage.getItem(SIDEBAR_STORAGE_KEY) !== '0' } catch { return true }
+}
+
+function saveSidebarOpen(open: boolean) {
+  try { localStorage.setItem(SIDEBAR_STORAGE_KEY, open ? '1' : '0') } catch { /* 忽略 */ }
+}
 
 // 沿用已有的关闭记录，切换赞助内容时也遵循用户选择的隐藏时长。
 // PROMO constants intentionally removed: platform ads are disabled.
@@ -278,6 +289,15 @@ function DrawerPanel({
     saveWidth(finalWidth)
   }
 
+  const [sidebarOpen, setSidebarOpen] = useState(loadSidebarOpen)
+  const toggleSidebar = () => {
+    setSidebarOpen(prev => {
+      const next = !prev
+      saveSidebarOpen(next)
+      return next
+    })
+  }
+
   return (
     <motion.aside
       ref={panelRef}
@@ -287,15 +307,26 @@ function DrawerPanel({
       transition={{ duration: 0.26, ease: EASE_SMOOTH }}
       style={{ right: 0, width }}
       className={cn(
-        'fixed inset-y-0 z-[60] flex min-w-0 flex-col border-l border-border',
+        'fixed inset-y-0 z-[60] flex min-w-0 border-l border-border',
         'bg-surface/95 shadow-2xl backdrop-blur-xl',
       )}
       role="complementary"
       aria-label="AI 助手"
     >
-      <DrawerHeader status={status} sessions={sessions} activeId={activeId} sending={sending} mode={mode} />
-      <MessageList messages={messages} sending={sending} status={status} suggests={suggests} mode={mode} />
-      <InputArea sending={sending} blocked={dshAvailable === false || (status ? !status.supports_tools : false)} mode={mode} />
+      {sidebarOpen && (
+        <SessionSidebar sessions={sessions} activeId={activeId} mode={mode} sending={sending} />
+      )}
+      <div className="flex min-w-0 flex-1 flex-col">
+        <DrawerHeader
+          status={status}
+          sending={sending}
+          mode={mode}
+          sidebarOpen={sidebarOpen}
+          onToggleSidebar={toggleSidebar}
+        />
+        <MessageList key={activeId} messages={messages} sending={sending} status={status} suggests={suggests} mode={mode} />
+        <InputArea sending={sending} blocked={dshAvailable === false || (status ? !status.supports_tools : false)} mode={mode} />
+      </div>
 
       {/* 左缘拖拽调宽: 12px 命中区居中跨在 1px 左边框两侧, 避免仅靠内侧导致触发点偏右 */}
       <div
@@ -317,22 +348,27 @@ function DrawerPanel({
 
 function DrawerHeader({
   status,
-  sessions,
-  activeId,
   sending,
   mode,
+  sidebarOpen,
+  onToggleSidebar,
 }: {
   status: AssistantStatus | null
-  sessions: ReturnType<typeof useAssistantStore>['sessions']
-  activeId: string
   sending: boolean
   mode: AssistantMode
+  sidebarOpen: boolean
+  onToggleSidebar: () => void
 }) {
-  const [menuOpen, setMenuOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
 
   return (
-    <div className="assistant-header relative flex min-h-14 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-border px-4 py-2">
+    <div className="assistant-header relative flex min-h-14 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b border-border px-3 py-2">
+      <IconButton
+        title={sidebarOpen ? '收起会话列表' : '展开会话列表'}
+        onClick={onToggleSidebar}
+      >
+        {sidebarOpen ? <PanelLeftClose className="h-4 w-4" /> : <PanelLeftOpen className="h-4 w-4" />}
+      </IconButton>
       <Sparkles className="h-4 w-4 shrink-0 text-accent" />
       <span className="shrink-0 text-sm font-semibold text-foreground">AI 助手</span>
       <ModeSwitch mode={mode} disabled={sending} />
@@ -346,20 +382,11 @@ function DrawerHeader({
       )}
       <div className="ml-auto flex shrink-0 items-center gap-0.5">
         <div className="relative">
-          <IconButton title="助手设置" onClick={() => { setSettingsOpen(v => !v); setMenuOpen(false) }} disabled={sending}>
+          <IconButton title="助手设置" onClick={() => setSettingsOpen(v => !v)} disabled={sending}>
             <SlidersHorizontal className="h-4 w-4" />
           </IconButton>
           {settingsOpen && <AssistantSettingsMenu onDone={() => setSettingsOpen(false)} />}
         </div>
-        <div className="relative">
-          <IconButton title="历史会话" onClick={() => { setMenuOpen(v => !v); setSettingsOpen(false) }} disabled={sending}>
-            <History className="h-4 w-4" />
-          </IconButton>
-          {menuOpen && <SessionMenu sessions={sessions} activeId={activeId} onDone={() => setMenuOpen(false)} />}
-        </div>
-        <IconButton title="新对话" onClick={() => { newSession(); setMenuOpen(false); setSettingsOpen(false) }} disabled={sending}>
-          <Plus className="h-4 w-4" />
-        </IconButton>
         <IconButton title="关闭 (Esc)" onClick={closeAssistant}>
           <X className="h-4 w-4" />
         </IconButton>
@@ -476,61 +503,94 @@ function formatSessionTime(ts: number): string {
   return d.getFullYear() === now.getFullYear() ? `${md} ${hm}` : `${d.getFullYear()}-${md}`
 }
 
-function SessionMenu({
+/** 抽屉左侧会话侧边栏：新会话 + 历史会话列表（点击切换查看记录，删除）。 */
+function SessionSidebar({
   sessions,
   activeId,
-  onDone,
+  mode,
+  sending,
 }: {
   sessions: ReturnType<typeof useAssistantStore>['sessions']
   activeId: string
-  onDone: () => void
+  mode: AssistantMode
+  sending: boolean
 }) {
   return (
-    <>
-      <div className="fixed inset-0 z-[61]" onClick={onDone} />
-      <div className="absolute right-0 top-full z-[62] mt-1 max-h-72 w-60 overflow-y-auto rounded-card border border-border bg-surface p-1 shadow-xl">
-        {sessions.length === 0 && (
-          <div className="px-2 py-1.5 text-xs text-muted">暂无历史会话</div>
-        )}
-        {sessions.map(session => (
-          <div
-            key={session.id}
-            className={cn(
-              'group flex items-center gap-1 rounded-btn px-2 py-1.5 text-xs transition-colors duration-150 ease-smooth',
-              session.id === activeId ? 'bg-elevated text-foreground' : 'text-secondary hover:bg-elevated/60 hover:text-foreground',
-            )}
-          >
-            <button
-              type="button"
-              className="min-w-0 flex-1 cursor-pointer text-left"
-              onClick={() => { selectSession(session.id); onDone() }}
-              title={session.title}
-            >
-              <span className="flex items-center gap-1 truncate">
-                <span className={cn(
-                  'shrink-0 rounded px-1 py-px text-[9px] leading-none',
-                  (session.mode === 'fund') ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400' : 'bg-accent/15 text-accent',
-                )}>
-                  {MODE_LABELS[session.mode === 'fund' ? 'fund' : 'stock']}
-                </span>
-                <span className="truncate">{session.title || '新对话'}</span>
-              </span>
-              <span className="block text-[10px] leading-tight text-muted">
-                {formatSessionTime(session.createdAt)}
-              </span>
-            </button>
-            <button
-              type="button"
-              className="hidden cursor-pointer text-muted transition-colors duration-150 ease-smooth hover:text-danger group-hover:block"
-              onClick={() => deleteSession(session.id)}
-              title="删除会话"
-            >
-              <Trash2 className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        ))}
+    <div
+      className="flex w-[212px] shrink-0 flex-col border-r border-border bg-base/50"
+      aria-label="会话列表"
+    >
+      <div className="flex items-center justify-between gap-1 px-2.5 pb-1.5 pt-2.5">
+        <span className="text-[11px] font-medium text-muted">会话</span>
+        <button
+          type="button"
+          onClick={() => { if (sending) stopSending(); newSession() }}
+          title={`新会话（${MODE_LABELS[mode]}模式）`}
+          className="inline-flex cursor-pointer items-center gap-1 rounded-btn border border-border bg-surface px-2 py-1 text-[11px] font-medium text-foreground transition-colors duration-150 ease-smooth hover:border-accent/50 hover:text-accent"
+        >
+          <Plus className="h-3 w-3" />
+          新会话
+        </button>
       </div>
-    </>
+      <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto px-1.5 pb-2">
+        {sessions.length === 0 && (
+          <div className="px-2 py-6 text-center text-[11px] text-muted">暂无会话</div>
+        )}
+        {sessions.map(session => {
+          const lastTs = session.messages.length
+            ? session.messages[session.messages.length - 1].ts
+            : session.createdAt
+          const askCount = session.messages.filter(m => m.role === 'user').length
+          const sm = session.mode === 'fund' ? 'fund' : 'stock'
+          const isActive = session.id === activeId
+          return (
+            <div
+              key={session.id}
+              className={cn(
+                'group relative rounded-btn border transition-colors duration-150 ease-smooth',
+                isActive
+                  ? 'border-accent/35 bg-elevated text-foreground'
+                  : 'border-transparent text-secondary hover:bg-elevated/60 hover:text-foreground',
+              )}
+            >
+              <button
+                type="button"
+                onClick={() => selectSession(session.id)}
+                title={session.title || '新对话'}
+                className="block w-full cursor-pointer px-2 py-1.5 pr-6 text-left"
+              >
+                <span className="flex items-center gap-1">
+                  <span className={cn(
+                    'shrink-0 rounded px-1 py-px text-[9px] leading-none',
+                    sm === 'fund' ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400' : 'bg-accent/15 text-accent',
+                  )}>
+                    {MODE_LABELS[sm]}
+                  </span>
+                  <span className="truncate text-xs font-medium">{session.title || '新对话'}</span>
+                </span>
+                <span className="mt-0.5 flex items-center justify-between text-[10px] leading-tight text-muted">
+                  <span>{formatSessionTime(lastTs)}</span>
+                  <span>{askCount > 0 ? `${askCount} 问` : '空'}</span>
+                </span>
+              </button>
+              <button
+                type="button"
+                className="absolute right-1 top-1.5 hidden cursor-pointer rounded p-0.5 text-muted transition-colors duration-150 ease-smooth hover:bg-elevated hover:text-danger group-hover:block"
+                onClick={e => { e.stopPropagation(); deleteSession(session.id) }}
+                title="删除会话"
+                aria-label="删除会话"
+              >
+                <Trash2 className="h-3 w-3" />
+              </button>
+            </div>
+          )
+        })}
+      </div>
+      <div className="flex items-center gap-1 border-t border-border/60 px-2.5 py-2 text-[10px] leading-relaxed text-muted">
+        <MessageSquare className="h-3 w-3 shrink-0" />
+        每个会话独立关联上下文
+      </div>
+    </div>
   )
 }
 

@@ -268,3 +268,9 @@
 - 后端 `backend/app/custom/news_feed.py`（自动发现）：`GET /api/custom/news-feed/sources`、`GET /api/custom/news-feed/list?source=eastmoney|sina&limit=&keyword=&important=&force=`。来源为东方财富 7×24 快讯（`np-listapi.eastmoney.com`）与新浪财经 7×24（`zhibo.sina.com.cn`），均为免费公开接口、无需 key；服务端 40s 内存缓存，源站失败时回退到上次缓存并标 `stale=true`。返回字段：`id/time/title/summary/url/important/tags`。`important` 为标题高亮色或命中政策/市场关键词（央行、降准、ETF、北向等）。
 - 前端 `frontend/src/custom/news-feed/`：左侧导航「财经快讯」（`/news-feed`），支持来源切换、关键词过滤、仅看重要、30s 自动刷新、新快讯 NEW 高亮、标题外链原文。
 - 股票模式 AI 助手 MCP（`backend/dsh_bridge/stock_bridge.py`）新增工具 `market_news(keyword, limit, source)`，并在 `dsh_chat._STOCK_RULES` 说明可用；解读消息面/政策新闻时由 AI 自行调用。
+
+## AI 助手左侧会话侧边栏（多会话，2026-12-28）
+
+- `frontend/src/custom/assistant/ui/AssistantDrawer.tsx`：抽屉左侧新增会话侧边栏（可折叠，偏好存 `localStorage assistant.sidebar.v1`）：顶部「＋ 新会话」按钮（按当前股票/基金模式新建空会话），下方列出历史会话（模式标签、标题、最后消息时间、提问数），点击切换加载该会话全部消息记录，hover 可删除；当前会话高亮，新消息数/空会话有标识。头部原「历史会话」下拉菜单与「新对话」按钮移除，改为折叠侧栏按钮。
+- 上下文关联：每个前端会话使用独立 `id` 作为 `session_id` 传给 `/api/custom/dsh-chat/chat`，后端 `data/ext_data/dsh_chat/sessions.json` 把该 id 映射到独立 dsh 内核会话（`--session-id`），同一会话内多轮追问共享上下文，不同会话互相隔离；切换会话时 `MessageList` 以会话 id 为 key 重挂载并重置滚动。会话列表本身沿用 localStorage + `/api/custom/assistant/sessions` 服务端同步。
+- 验证：HTTP 实测 A 会话「记一下口令是蓝鲸」→ A 追问正确答「蓝鲸」；新建 B 会话问同一问题答「不知道」，上下文隔离正常。
